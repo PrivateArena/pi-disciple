@@ -18,10 +18,11 @@
  */
 
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { makeTemp } from "./temp-sandbox.mjs";
 
 const REAL_AGENT = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
 const REPO = new URL("../", import.meta.url).pathname;
@@ -34,7 +35,7 @@ let answerIndex = 0;
 const nextAnswer = () => answers[Math.min(answerIndex++, Math.max(0, answers.length - 1))] ?? "";
 
 // --- scratch agent dir: real credentials, a config whose only job is a budget the child will overrun -------
-const agentDir = mkdtempSync(join(tmpdir(), "pi-ceiling-agent-"));
+const agentDir = makeTemp("pi-ceiling-agent-");
 mkdirSync(join(agentDir, "extensions", "pi-gate"), { recursive: true });
 for (const file of ["auth.json", "models.json"]) {
 	if (existsSync(join(REAL_AGENT, file))) copyFileSync(join(REAL_AGENT, file), join(agentDir, file));
@@ -54,7 +55,7 @@ writeFileSync(
 );
 
 // --- scratch project: enough files that two turns cannot finish the task -------------------------------------
-const project = process.argv[3] ?? mkdtempSync(join(tmpdir(), "pi-ceiling-proj-"));
+const project = process.argv[3] ?? makeTemp("pi-ceiling-proj-");
 mkdirSync(project, { recursive: true });
 for (let i = 1; i <= 6; i++) writeFileSync(join(project, `note-${i}.md`), `# Note ${i}\n\nBody of note ${i}.\n`, "utf8");
 

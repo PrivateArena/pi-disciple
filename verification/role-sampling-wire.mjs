@@ -18,11 +18,11 @@
  * No provider, no quota, no network: the "server" is this file.
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { makeTemp } from "./temp-sandbox.mjs";
 
 const REPO = join(import.meta.dirname, "..");
 
@@ -70,7 +70,7 @@ const QWEN = {
 
 /** One scratch agent dir: the model, the gate config, and the role table under test. */
 function agentDir(roles, models = []) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-sampling-agent-"));
+	const dir = makeTemp("pi-sampling-agent-");
 	mkdirSync(join(dir, "extensions", "pi-gate"), { recursive: true });
 	writeFileSync(
 		join(dir, "models.json"),
@@ -115,7 +115,7 @@ async function runChild(roleConfig, sessionThinkingLevel, modelId = "fake", mode
 	process.env.PI_CODING_AGENT_DIR = dir;
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
 	const model = runtime.getModel("echo", modelId);
-	const cwd = mkdtempSync(join(tmpdir(), "pi-sampling-cwd-"));
+	const cwd = makeTemp("pi-sampling-cwd-");
 	const before = requests.length;
 	const notes = [];
 	const ctx = {

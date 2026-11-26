@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "../../test/temp-sandbox.ts";
 
 export interface Fixture {
 	root: string;
@@ -15,7 +15,7 @@ export interface Fixture {
  * exercised instead of mocked.
  */
 export function makeFixture(): Fixture {
-	const root = mkdtempSync(join(tmpdir(), "pi-gate-test-"));
+	const root = tempDir("pi-gate-test-");
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "project");
 	mkdirSync(join(agentDir, "extensions", "pi-disciple"), { recursive: true });

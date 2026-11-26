@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getGlobalConfigFile, getProjectConfigFile, readConfigFile, writeDefaultConfig } from "../config-file.ts";
+import { tempDir } from "../../test/temp-sandbox.ts";
 
 function dir(): string {
-	return mkdtempSync(join(tmpdir(), "pi-gate-cfg-"));
+	return tempDir("pi-gate-cfg-");
 }
 
 describe("config file locations", () => {

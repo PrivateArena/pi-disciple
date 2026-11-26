@@ -5,8 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
@@ -14,6 +13,7 @@ import piSubagent from "../index.ts";
 import { ROLES_SECTION_HEADER } from "../config-view.ts";
 import { claimGuard, releaseGuard } from "../run.ts";
 import { currentSessionBudget } from "../budget/session-budget.ts";
+import { tempDir } from "../../test/temp-sandbox.ts";
 
 const model = (provider: string, id: string, reasoning = true): Model<any> =>
 	({ provider, id, name: id, reasoning, contextWindow: 200_000, maxTokens: 8_000 }) as unknown as Model<any>;
@@ -40,7 +40,7 @@ function stubPi(): Stub {
 }
 
 function fixture(config: Record<string, unknown>): { cwd: string; agentDir: string } {
-	const root = mkdtempSync(join(tmpdir(), "pi-sub-cmd-"));
+	const root = tempDir("pi-sub-cmd-");
 	const cwd = join(root, "repo");
 	mkdirSync(join(root, "extensions", "pi-disciple"), { recursive: true });
 	mkdirSync(cwd, { recursive: true });

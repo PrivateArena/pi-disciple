@@ -7,8 +7,7 @@
  * the same clamp, the same error wording.
  */
 
-import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
@@ -16,12 +15,13 @@ import { parseSubagentConfig, EXTEND_TURNS_CEILING as GATE_EXTEND_TURNS_CEILING,
 import { ROLES } from "../roles.ts";
 import { resolveExtensionSteps } from "../ceiling.ts";
 import { DEFAULT_LIMITS, loadSubagentLimits, EXTEND_TURNS_CEILING, MAX_EXTEND_OPTIONS, MODEL_INHERIT_WORDS, ROLE_ID_PATTERN, ROLE_TIMEOUT_CEILING_MINUTES, ROLE_TURNS_CEILING, TOOL_PROMPT_KEYS, TOOL_PROMPT_TOKENS } from "../config-file.ts";
+import { tempDir } from "../../test/temp-sandbox.ts";
 
 const dirs: string[] = [];
 
 /** One agent dir holding `config`, read by both readers. */
 function document(config: Record<string, unknown>): { cwd: string; agentDir: string; file: string } {
-	const agentDir = mkdtempSync(join(tmpdir(), "pi-sub-parity-"));
+	const agentDir = tempDir("pi-sub-parity-");
 	mkdirSync(join(agentDir, "extensions", "pi-disciple"), { recursive: true });
 	const file = join(agentDir, "extensions", "pi-disciple", "config.json");
 	writeFileSync(file, JSON.stringify({ subagent: config }), "utf8");
@@ -317,7 +317,7 @@ describe("subagent.roles in the file", () => {
 	it("loads the shipped config.json from this repo, error-free and privilege-free", () => {
 		// The reader is what a real session uses, and the shipped file is now a full restatement of the three
 		// built-ins plus inert sampling suggestions: it must parse silently and must add no role, no tool, no retune.
-		const agentDir = mkdtempSync(join(tmpdir(), "pi-sub-shipped-"));
+		const agentDir = tempDir("pi-sub-shipped-");
 		mkdirSync(join(agentDir, "extensions", "pi-disciple"), { recursive: true });
 		copyFileSync(fileURLToPath(new URL("../../config.json", import.meta.url)), join(agentDir, "extensions", "pi-disciple", "config.json"));
 		const loaded = loadSubagentLimits(join(agentDir, "repo"), false, agentDir);

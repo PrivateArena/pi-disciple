@@ -35,7 +35,8 @@ pi-disciple/
     config-view.ts  config-file.ts  ceiling.ts  render.ts  delegation.ts  tool-declaration.ts  prompt.ts  labels.ts
     model-override.ts  sampling.ts  report-budget.ts  run-guard.ts  stop-api.ts  stop-dialog.ts  run-exit.ts
     budget/  card/  transcript/  config-contract/                                (17 files)
-  verification/  .scratch/     9 live .mjs RPC/TUI probes + `stop-client.ts` (a stop-API client) (not in `npm test`); plan doc + .py helper
+  verification/  .scratch/     9 live .mjs RPC/TUI probes + `stop-client.ts` (a stop-API client) (not in `npm test`); plan doc + .py helper; `temp-sandbox.mjs` (a probe's temp folder, deleted on exit)
+  test/          `temp-sandbox.ts` (the one place a test makes a folder on disk), `sandbox-folders.ts` (where they live, how a stale one is recognised), `sandbox-teardown.ts` (the run's last word), `temp-sandbox.test.ts` (the guard)
 ```
 
 Scopes: `pi-gate` 60 files (13 root, 34 subsystem, 13 tests), `pi-subagent` 58 (24 root, 17 subsystem, 17 tests), other 1. Both are ≤ 60, so neither gets its own overview file.
@@ -211,6 +212,7 @@ pi-subagent                direction
 | Change the "every run this session" budget (its store, its menu, where it is shown or forgotten) | pi-subagent/budget/session-budget.ts, pi-subagent/ceiling.ts (`ceilingLabels(..., "session")`, `ceilingPickFor`), pi-subagent/index.ts (`/subagentc budget`), pi-subagent/config-view.ts (`session budget:` line) |
 | Change what the "more rope?" dialog offers (`subagent.extendOptions` / `.disableExtendTurns`, their ceilings `MAX_EXTEND_OPTIONS` / `EXTEND_TURNS_CEILING`) | pi-subagent/ceiling.ts (`EXTENSION_STEPS`, `resolveExtensionSteps`, `offeredSteps`), pi-gate/config-contract/subagent-section.ts, mirror pi-subagent/config-contract/extend-options.ts, `==extendOptions` in config.json |
 | Change the TUI card, the report text, or what `/subagentc` prints | pi-subagent/render.ts, pi-subagent/card/details.ts, pi-subagent/card/progress.ts, pi-subagent/run.ts (`composeResult`), pi-subagent/report-budget.ts, pi-subagent/config-view.ts |
+| Change where a test's temp folder lives, or who deletes it | `test/temp-sandbox.ts`, `test/sandbox-folders.ts`, `test/sandbox-teardown.ts`, `vitest.config.ts` (the `globalSetup`) |
 | Change what `/gatec` prints or logs | pi-gate/index.ts (`registerCommand`), pi-gate/log.ts, pi-gate/prompt.ts |
 
 ## Dependencies
@@ -235,6 +237,7 @@ pi-subagent                direction
 | Command | Purpose |
 |---|---|
 | `npm test` | Full vitest suite (`vitest run`) |
+| `PI_TEST_TMP=/some/disk/path npm test` | Put the suites' sandboxes on disk instead of the `/tmp` ramdisk (also honoured by `verification/*.mjs` and by Amulet) |
 | `npx vitest run pi-gate/__tests__/stages.test.ts` | One suite while iterating |
 | `npm run typecheck` | `tsc --noEmit` over `pi-gate/**`, `pi-subagent/**` |
 | `node verification/rpc-gate-dialog.mjs` | Live `pi --mode rpc` probe of the real dialog |

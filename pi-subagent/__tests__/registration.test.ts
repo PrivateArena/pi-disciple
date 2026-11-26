@@ -8,8 +8,7 @@
  * tests, which start after the call is already valid. So it is asserted here against a stub `pi`.
  */
 
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
@@ -21,6 +20,7 @@ import { buildToolDeclaration, DEFAULT_TOOL_PROMPT, expandToolTokens } from "../
 import { buildDelegationSection, DELEGATION_SECTION, delegationSectionWords, DELEGATION_WORD_BUDGET } from "../delegation.ts";
 import { MAX_LISTED_ROLES, ROLE_ORDER, applyRoleConfig } from "../roles.ts";
 import { loadSubagentLimits, DEFAULT_LIMITS } from "../config-file.ts";
+import { tempDir } from "../../test/temp-sandbox.ts";
 
 /**
  * The declaration is built from the config file now, so the suite may not read the developer's own
@@ -28,7 +28,7 @@ import { loadSubagentLimits, DEFAULT_LIMITS } from "../config-file.ts";
  * did until this line existed. Pin an empty one *before* the extension module runs its import-time render — the
  * reason `index.ts` is loaded dynamically, being the only module here whose load has a side effect.
  */
-const ambientDir = mkdtempSync(join(tmpdir(), "pi-sub-ambient-"));
+const ambientDir = tempDir("pi-sub-ambient-");
 mkdirSync(join(ambientDir, "extensions", "pi-disciple"), { recursive: true });
 const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = ambientDir;
@@ -80,7 +80,7 @@ function registerStub(over: Record<string, unknown> = {}) {
 const agentDirs: string[] = [];
 
 function configDir(config: Record<string, unknown>): string {
-	const agentDir = mkdtempSync(join(tmpdir(), "pi-sub-reg-"));
+	const agentDir = tempDir("pi-sub-reg-");
 	mkdirSync(join(agentDir, "extensions", "pi-disciple"), { recursive: true });
 	writeFileSync(join(agentDir, "extensions", "pi-disciple", "config.json"), JSON.stringify(config), "utf8");
 	agentDirs.push(agentDir);

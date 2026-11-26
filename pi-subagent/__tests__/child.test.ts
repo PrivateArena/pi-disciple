@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
 import {
@@ -20,6 +19,7 @@ import {
 } from "../child.ts";
 import { ROLES } from "../roles.ts";
 import { buildShims, type ShimHost } from "../shims.ts";
+import { tempDir } from "../../test/temp-sandbox.ts";
 
 interface Spy {
 	messages?: unknown[];
@@ -100,7 +100,7 @@ function stubSession(spy: Spy, behaviour: "answer" | "hang" | "throw" = "answer"
 }
 
 function input(overrides: Partial<ChildRunInput> = {}): ChildRunInput {
-	const root = mkdtempSync(join(tmpdir(), "pi-sub-child-"));
+	const root = tempDir("pi-sub-child-");
 	const host: ShimHost = { parentCallId: "P", executeTool: async () => ({ result: { content: [], details: undefined }, isError: false }) as never };
 	return {
 		role: ROLES.explore,
@@ -290,7 +290,7 @@ describe("the live card (phase, thinking, files)", () => {
 	it("carries the child's thinking and its two files on the updates, and the trail in the result", async () => {
 		const spy: Spy = { disposed: false, aborted: false, steers: [] };
 		const progress: RunProgress[] = [];
-		const dir = mkdtempSync(join(tmpdir(), "pi-sub-card-"));
+		const dir = tempDir("pi-sub-card-");
 		try {
 			const run = runChild({
 				...input({ debugLog: true, debugLogDir: dir, onProgress: (p) => progress.push(p) }),
@@ -402,14 +402,14 @@ describe("usage and transcripts", () => {
 	});
 
 	it("keeps the newest transcripts and deletes the rest (FM-15)", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "pi-sub-prune-"));
+		const dir = tempDir("pi-sub-prune-");
 		for (let i = 0; i < 5; i++) writeFileSync(join(dir, `s${i}.jsonl`), "{}", "utf8");
 		const removed = await pruneTranscripts(dir, 2);
 		expect(removed).toBe(3);
 	});
 
 	it("takes each report file with its transcript, and sweeps orphans", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "pi-sub-prune-report-"));
+		const dir = tempDir("pi-sub-prune-report-");
 		try {
 			// Three runs, newest last, each a transcript plus the report spilled beside it — plus a report whose
 			// transcript was deleted by an earlier pass.
@@ -599,7 +599,7 @@ describe("the report guarantee", () => {
 
 describe("the debug log (subagent.debugLog)", () => {
 	it("writes one JSONL per run, and nothing at all when it is off", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "pi-sub-turnlog-"));
+		const dir = tempDir("pi-sub-turnlog-");
 		try {
 			const spy: Spy = { disposed: false, aborted: false, steers: [] };
 			const result = await runChild({
@@ -645,7 +645,7 @@ describe("the debug log (subagent.debugLog)", () => {
 	it("creates its own directory and keeps the lines it wrote into it", async () => {
 		// The directory does not exist yet, which is the ordinary case and was the broken one: `mkdir` was fired
 		// beside the append chain, not on it, so the first lines of a run raced a path that was not there.
-		const root = mkdtempSync(join(tmpdir(), "pi-sub-turnlog-fresh-"));
+		const root = tempDir("pi-sub-turnlog-fresh-");
 		const dir = join(root, "nested", "child-logs");
 		const spy: Spy = { disposed: false, aborted: false, steers: [] };
 		try {
@@ -670,7 +670,7 @@ describe("the debug log (subagent.debugLog)", () => {
 	});
 
 	it("redacts credentials out of the calls it records", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "pi-sub-turnlog-secret-"));
+		const dir = tempDir("pi-sub-turnlog-secret-");
 		const spy: Spy = { disposed: false, aborted: false, steers: [] };
 		const secretCall = {
 			role: "assistant",
@@ -702,7 +702,7 @@ describe("the debug log (subagent.debugLog)", () => {
 	it("never costs a run the shape of a message it did not expect", async () => {
 		// A live probe found this: pi's user messages carry `content` as a plain string, and reading it as an
 		// array threw inside the subscriber — which turned a debug log into an aborted child.
-		const dir = mkdtempSync(join(tmpdir(), "pi-sub-turnlog-shapes-"));
+		const dir = tempDir("pi-sub-turnlog-shapes-");
 		const spy: Spy = { disposed: false, aborted: false, steers: [] };
 		try {
 			const run = runChild({

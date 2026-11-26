@@ -4,9 +4,9 @@ import { reportFileFor } from "../child.ts";
 import type { ChildResult } from "../child.ts";
 import { loadSubagentLimits } from "../config-file.ts";
 import { DEFAULT_SUBAGENT_LIMITS } from "../../pi-gate/schema.ts";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "../../test/temp-sandbox.ts";
 
 const child = (overrides: Partial<ChildResult> = {}): ChildResult => ({
 	text: "Findings: the gate lives in pi-gate/policy.ts and evaluates rules in order.",
@@ -186,7 +186,7 @@ describe("result mapping", () => {
 	});
 
 	it("beyond the byte budget, sends the head and writes the complete report beside the transcript", () => {
-		const dir = mkdtempSync(join(tmpdir(), "pi-sub-report-"));
+		const dir = tempDir("pi-sub-report-");
 		try {
 			const transcript = join(dir, "child.jsonl");
 			const long = `${"head\n".repeat(300)}TAIL-MARKER`;
@@ -251,7 +251,7 @@ describe("result mapping", () => {
 });
 
 describe("limits file", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-sub-cfg-"));
+	const root = tempDir("pi-sub-cfg-");
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 	function fixture(files: Record<string, unknown>) {
@@ -324,7 +324,7 @@ describe("limits file", () => {
 
 describe("enabled switch", () => {
 	it("reads subagent.enabled and defaults to on", () => {
-		const root = mkdtempSync(join(tmpdir(), "pi-sub-enabled-"));
+		const root = tempDir("pi-sub-enabled-");
 		mkdirSync(join(root, "extensions", "pi-disciple"), { recursive: true });
 		mkdirSync(join(root, ".pi", "extensions", "pi-disciple"), { recursive: true });
 		writeFileSync(join(root, "extensions", "pi-disciple", "config.json"), JSON.stringify({ subagent: { enabled: true } }), "utf8");
@@ -334,7 +334,7 @@ describe("enabled switch", () => {
 	});
 
 	it("rejects a non-boolean enabled value", () => {
-		const root = mkdtempSync(join(tmpdir(), "pi-sub-enabled-"));
+		const root = tempDir("pi-sub-enabled-");
 		mkdirSync(join(root, "extensions", "pi-disciple"), { recursive: true });
 		writeFileSync(join(root, "extensions", "pi-disciple", "config.json"), JSON.stringify({ subagent: { enabled: "no" } }), "utf8");
 		const loaded = loadSubagentLimits(root, false, root);

@@ -20,9 +20,9 @@
  */
 
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { makeTemp } from "./temp-sandbox.mjs";
 
 const REPO = join(import.meta.dirname, "..");
 
@@ -58,7 +58,7 @@ const port = server.address().port;
 
 /** A scratch agent dir with the real `pi-gate` loaded as an extension — its `.ts` files symlinked in. */
 function makeAgentDir() {
-	const dir = mkdtempSync(join(tmpdir(), "pi-guard-agent-"));
+	const dir = makeTemp("pi-guard-agent-");
 	const ext = join(dir, "extensions", "pi-gate");
 	mkdirSync(ext, { recursive: true });
 	for (const file of readdirSync(join(REPO, "pi-gate"))) {
@@ -94,7 +94,7 @@ async function probe(guard) {
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
 	const model = runtime.getModel("echo", "fake");
 	if (!model) throw new Error("the fake model was not registered");
-	const cwd = mkdtempSync(join(tmpdir(), "pi-guard-cwd-"));
+	const cwd = makeTemp("pi-guard-cwd-");
 	const { session, extensionsResult } = await createAgentSession({ cwd, agentDir: dir, modelRuntime: runtime, model, noTools: "all" });
 	if (extensionsResult.errors?.length) throw new Error(`extension load errors: ${extensionsResult.errors.map((e) => `${e.path}: ${e.error}`).join(" | ")}`);
 	if (!extensionsResult.extensions.some((e) => String(e.path ?? "").includes("pi-gate"))) {

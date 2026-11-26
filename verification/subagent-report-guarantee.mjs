@@ -26,9 +26,9 @@
  */
 
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { makeTemp } from "./temp-sandbox.mjs";
 
 const REPO = join(import.meta.dirname, "..");
 
@@ -88,7 +88,7 @@ function send(res, parsed, choice) {
 
 /** A scratch agent dir with both extensions loaded, their `.ts` files symlinked in. */
 function makeAgentDir() {
-	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-guarantee-agent-"));
+	const dir = makeTemp("pi-subagent-guarantee-agent-");
 	for (const name of ["pi-gate", "pi-subagent"]) linkExtension(join(REPO, name), join(dir, "extensions", name));
 	writeFileSync(
 		join(dir, "models.json"),
@@ -152,7 +152,7 @@ async function probe(label, childReply) {
 	const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") });
 	const model = runtime.getModel("echo", "fake");
 	if (!model) throw new Error("the fake model was not registered");
-	const cwd = mkdtempSync(join(tmpdir(), "pi-subagent-guarantee-cwd-"));
+	const cwd = makeTemp("pi-subagent-guarantee-cwd-");
 	const { session, extensionsResult } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model });
 	if (extensionsResult.errors?.length) throw new Error(`extension load errors: ${extensionsResult.errors.map((e) => `${e.path}: ${e.error}`).join(" | ")}`);
 	const loaded = (extensionsResult.extensions ?? []).map((e) => String(e.path ?? ""));
