@@ -83,3 +83,12 @@ installed copy cannot double-gate the same run. They need a live provider, so th
   working, then the limit stands (FM-11: an unanswered dialog grants nothing). `pi -p`, with no UI at all, must raise no dialog and report `no UI to ask for an extension at the turn limit`
   next to `INCOMPLETE (maxTurns)`. Only ever **one** ceiling dialog per run, and the child keeps
   working while the question is open, which is expected: nothing in the SDK can pause it.
+* `rpc-live-stats.mjs` — needs a real provider, and asks one question the unit suites cannot answer: do pi's
+  *real* stream events carry what `streaming.ts` assumes. It prompts a parent to delegate one thing, then prints
+  every `tool_execution_update` whose `details.stream` is present, with the decode rate a card would divide out of
+  that one snapshot. Expected evidence: a snapshot **during** a response (`ch=thinking` or `ch=toolCall` with a
+  `tool=` name), a `decode=` span that is shorter than `ms=` (the prefill is out of it), a `tokens=…(est)` count
+  and a printable rate on the first response of the run rather than after two finished ones, a `bill=` token total
+  growing while the child still runs, and — on the settled payload — `generated` measured with **no** `stream`
+  left on it. One snapshot with a usable rate is enough to pass: a second only proves the counter moved within the
+  same response. Run the tail through `… | tail -20`; the child's own dialog answers are printed above it.

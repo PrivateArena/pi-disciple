@@ -55,7 +55,7 @@ export type { RunGuard } from "./run-guard.ts";
  */
 export type { SubagentUiStatus } from "./card/ui-status.ts";
 export { uiStatus } from "./card/ui-status.ts";
-export { formatTokens, previewOf, cardFields } from "./card/details.ts";
+export { formatTokens, previewOf, cardFields, formatRate } from "./card/details.ts";
 export type { SubagentCardFields, SubagentDetails } from "./card/details.ts";
 export { formatProgress, progressDetails } from "./card/progress.ts";
 export type { ProgressContext } from "./card/progress.ts";
@@ -127,6 +127,9 @@ export function composeResult(
 			toolCalls: result.toolCalls,
 			// The live card's speed counters, kept so a card opened after the run still says how fast it went.
 			generated: result.generated,
+			// The whole bill, on the settled card too: `tokens` is this number pre-formatted, and a frontend that
+			// draws its own card would otherwise show a running total and then lose it the moment the run ended.
+			usage: result.usage,
 			childSessionFile: sessionFile,
 			childSessionId,
 			truncated: cut.truncated,

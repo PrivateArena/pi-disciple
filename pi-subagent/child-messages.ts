@@ -149,21 +149,29 @@ export function totalUsage(messages: readonly AgentMessage[]): Usage | undefined
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 	let seen = false;
+	// Every field is read the same way, because this runs inside the child's event subscriber (`child.ts`'s
+	// `emit`): a provider that reported `usage` without a `cost`, or a number that is not a number, must cost a
+	// missing figure and never the run that carried it. A `NaN` would do worse than a throw — it would be printed.
+	const sum = (value: number, part: unknown): number => {
+		const n = typeof part === "number" && Number.isFinite(part) ? part : 0;
+		return value + n;
+	};
 	for (const message of messages) {
 		if (message.role !== "assistant") continue;
-		const usage = message.usage;
+		const usage = message.usage as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; totalTokens?: unknown; cost?: Record<string, unknown> } | undefined;
 		if (!usage) continue;
 		seen = true;
-		blank.input += usage.input;
-		blank.output += usage.output;
-		blank.cacheRead += usage.cacheRead;
-		blank.cacheWrite += usage.cacheWrite;
-		blank.totalTokens += usage.totalTokens;
-		blank.cost.input += usage.cost.input;
-		blank.cost.output += usage.cost.output;
-		blank.cost.cacheRead += usage.cost.cacheRead;
-		blank.cost.cacheWrite += usage.cost.cacheWrite;
-		blank.cost.total += usage.cost.total;
+		const cost = usage.cost ?? {};
+		blank.input = sum(blank.input, usage.input);
+		blank.output = sum(blank.output, usage.output);
+		blank.cacheRead = sum(blank.cacheRead, usage.cacheRead);
+		blank.cacheWrite = sum(blank.cacheWrite, usage.cacheWrite);
+		blank.totalTokens = sum(blank.totalTokens, usage.totalTokens);
+		blank.cost.input = sum(blank.cost.input, cost.input);
+		blank.cost.output = sum(blank.cost.output, cost.output);
+		blank.cost.cacheRead = sum(blank.cost.cacheRead, cost.cacheRead);
+		blank.cost.cacheWrite = sum(blank.cost.cacheWrite, cost.cacheWrite);
+		blank.cost.total = sum(blank.cost.total, cost.total);
 	}
 	return seen ? blank : undefined;
 }

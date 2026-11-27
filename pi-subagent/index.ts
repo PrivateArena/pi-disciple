@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { type Static, Type } from "typebox";
 import { applyRoleConfig, canonicalRole, effectiveBudget, type RoleId, resolveCallRole, setConfiguredDefaultRole, type RoleTable, DEFAULT_ROLE_NAME } from "./roles.ts";
 import { buildShims, type ShimHost } from "./shims.ts";
-import { runChild } from "./child.ts";
+import { runChild, LIVE_PROGRESS_TICK_MS } from "./child.ts";
 import type { RunProgress } from "./child.ts";
 import type { CeilingReport } from "./budget/ceiling-vocabulary.ts";
 import { childSessionDir } from "./transcript/paths.ts";
@@ -264,7 +264,10 @@ export default function piSubagent(pi: ExtensionAPI) {
 			const emitProgress = (force = false) => {
 				if (!onUpdate) return;
 				const now = Date.now();
-				if (!force && now - lastEmitAt < PROGRESS_TICK_MS) return;
+				// The floor is the child's own live cadence, not the idle heartbeat: `child.ts` already decides *when*
+				// a snapshot is worth sending, and a second throttle at 2 s here would drop every streaming sample a
+				// frontend needs in order to tell one speed from the next.
+				if (!force && now - lastEmitAt < LIVE_PROGRESS_TICK_MS) return;
 				lastEmitAt = now;
 				onUpdate({
 					content: [{ type: "text", text: formatProgress(latest, shims.length) }],

@@ -12,6 +12,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import type { ChildResult, RunPhase } from "../child.ts";
 import type { GenerationStats } from "../child-messages.ts";
 import type { ReasoningTrail } from "../reasoning.ts";
+import type { StreamProgress } from "../streaming.ts";
 import type { CeilingReport } from "../budget/ceiling-vocabulary.ts";
 import type { ReportReason, ReportSource } from "../final-report.ts";
 import { clip, roleDisplayName, taskLabel } from "../labels.ts";
@@ -25,6 +26,34 @@ export function formatTokens(usage: Usage | undefined): string {
 	if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(1)}M token`;
 	if (total >= 1000) return `${(total / 1000).toFixed(1)}k token`;
 	return `${total} token`;
+}
+
+/** Below this much generation time a rate is a rounding error, not a measurement. */
+export const MIN_RATE_MS = 1_000;
+/** Below this many counted output tokens, ditto — the estimate is ±2× at this size. */
+export const MIN_RATE_TOKENS = 10;
+
+/**
+ * `62 t/s` — output tokens per second of *decoding*, which is the only figure that means "how fast does this model
+ * write": `elapsedMs` is wall clock and counts every tool the child waited on, and even `durationMs` carries the
+ * prefill, which a large prompt re-sent makes most of a short response.
+ *
+ * So the response in flight comes first, and its decode window only: while a child is mid-answer the card shows what
+ * it is doing *now* rather than the run's average, and once the response has not decoded long enough to have a rate
+ * of its own the figure falls back to the measured total of the responses that finished (`generated`, provider counts
+ * over provider timings), which is the honest stand-in and the number a settled card shows. "" when neither has
+ * counted enough to divide, and a leading `~` when the count being divided is the character estimate rather than the
+ * provider's: a number on a card must never look more certain than the data behind it.
+ */
+export function formatRate(generated: GenerationStats | undefined, stream: StreamProgress | undefined): string {
+	const decoding = stream?.decodeMs !== undefined && stream.decodeMs >= MIN_RATE_MS && stream.outputTokens >= MIN_RATE_TOKENS;
+	const counted = decoding
+		? { tokens: stream!.outputTokens, ms: stream!.decodeMs!, estimated: stream!.estimated }
+		: { tokens: generated?.outputTokens ?? 0, ms: generated?.ms ?? 0, estimated: false };
+	if (counted.ms < MIN_RATE_MS || counted.tokens < MIN_RATE_TOKENS) return "";
+	const perSecond = counted.tokens / (counted.ms / 1000);
+	if (!Number.isFinite(perSecond) || perSecond <= 0) return "";
+	return `${counted.estimated ? "~" : ""}${perSecond.toFixed(perSecond < 10 ? 1 : 0)} t/s`;
 }
 
 /** First non-empty line of a report, stripped of heading marks and clipped. */
@@ -110,6 +139,18 @@ export interface SubagentDetails extends SubagentCardFields {
 	 * run's wall clock and its whole bill, neither of which is a speed. Absent on a runtime that predates it.
 	 */
 	generated?: GenerationStats;
+	/**
+	 * The response that is streaming *right now*, absent between responses and always absent on a settled card —
+	 * a finished run has nothing in flight. Its `outputTokens` may be an estimate the provider had not named yet,
+	 * which `estimated` says, so a card can show a speed while the child writes instead of only after (`streaming.ts`).
+	 */
+	stream?: StreamProgress;
+	/**
+	 * The child's own token bill, summed over the responses it has finished: reported live from the first one, so a
+	 * running card says what the run has cost and not only how long it has taken. `tokens` is the same number
+	 * pre-formatted, for a frontend that prints the string rather than doing arithmetic.
+	 */
+	usage?: Usage;
 	/**
 	 * The child's transcript. Reported while the run is live too, and absent until pi has actually written the file
 	 * — a path invented here is a path a human clicks on.

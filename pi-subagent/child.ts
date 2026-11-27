@@ -38,6 +38,7 @@ import {
 } from "./child-messages.ts";
 import { callTextEvidence } from "./call-text.ts";
 import { createReasoningTrail, type ReasoningTrail } from "./reasoning.ts";
+import { createStreamTracker, type StreamProgress } from "./streaming.ts";
 import { classifyReport, planFinalReport, finalReportPrompt, requestFinalReport, salvageSource, type ReportReason, type ReportShape, type ReportSource } from "./final-report.ts";
 import type { CeilingAskHandler, CeilingReport } from "./budget/ceiling-vocabulary.ts";
 import { createCeilingClock } from "./budget/ceiling-clock.ts";
@@ -97,6 +98,14 @@ export interface RunProgress {
 	 * Absent only where nothing has finished a response yet.
 	 */
 	generated?: GenerationStats;
+	/**
+	 * The response that is streaming *right now* — the live answer `generated` cannot give until the response
+	 * ends, because both of its halves are stamped at the end (`streaming.ts`). Absent between responses, and
+	 * therefore absent on every settled card: a finished run has nothing in flight.
+	 */
+	stream?: StreamProgress;
+	/** The child's bill so far, so a running card can say what the run has cost and not only how long it took. */
+	usage?: Usage;
 }
 
 export interface ChildResult {
@@ -250,14 +259,19 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 	let inFinalTurn = false;
 	/** The child's thinking, kept for the card and clipped to what one may carry (`reasoning.ts`). */
 	const trail = createReasoningTrail();
+	/** The response in flight: its clock, its counted output, and the characters the child is writing now. */
+	const live = createStreamTracker();
 	/** The phase the card was last told about — the heartbeat re-uses it, so a change must be emitted (`refreshPhase`). */
 	let phase: RunPhase = "thinking";
+	/** When the card was last sent a snapshot, which is what bounds the live cadence (`tickLive`). */
+	let lastEmitAt = 0;
 
 	// `emit` reads `phaseOf` and the trail declared below it: every call site of `emit` is a callback (the event
 	// subscriber, the ceiling clock, the end of the run), so all of them execute after those declarations — legal
 	// today, but not locally obvious, which is why the order is spelled out here rather than changed.
 	const emit = () => {
 		phase = phaseOf();
+		lastEmitAt = Date.now();
 		input.onProgress({
 			turns,
 			toolCalls,
@@ -269,6 +283,8 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			childSessionFile: session.sessionFile,
 			turnLogFile: log.file,
 			generated: generationStats(session.messages),
+			stream: live.sample(),
+			usage: totalUsage(session.messages),
 		});
 	};
 	const contextWindow = input.model?.contextWindow ?? 0;
@@ -325,16 +341,47 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		emit();
 	};
 
+	/**
+	 * The live cadence: while the child's stream is moving, the card gets a sample of it, not just a word about
+	 * what phase it is in. A response's own clock is what makes a rate between two of these, so a child that thinks
+	 * for forty seconds used to show nothing for forty seconds (`streaming.ts`). Bounded by `LIVE_PROGRESS_TICK_MS`
+	 * and never faster, because every one of these crosses the wire to every frontend watching the parent.
+	 */
+	const tickLive = () => {
+		if (Date.now() - lastEmitAt < LIVE_PROGRESS_TICK_MS) return;
+		emit();
+	};
+
 	const unsubscribe = session.subscribe((event) => {
 		switch (event.type) {
-			case "message_start":
-			case "message_update": {
-				if (event.message.role === "assistant") streaming = contentShape(event.message);
+			case "message_start": {
+				if (event.message.role === "assistant") {
+					streaming = contentShape(event.message);
+					// The turn the card is told about is the one about to finish (`trail.add` uses the same number).
+					live.begin(turns + 1, event.message);
+				}
 				refreshPhase();
+				break;
+			}
+			case "message_update": {
+				if (event.message.role === "assistant") {
+					streaming = contentShape(event.message);
+					// `offer`, not `begin`: pi hands out a fresh copy of the partial message with every event, so the
+					// response is matched by the stamp its message carries, and a start event that never arrived costs
+					// the event and not the counters (`streaming.ts`).
+					live.offer(event.assistantMessageEvent, event.message, undefined, turns + 1);
+				}
+				refreshPhase();
+				tickLive();
 				break;
 			}
 			case "message_end": {
 				log.line("message_end", logMessage(event.message));
+				// Nothing is in flight any more, and the response's measured pair has just joined `generated`:
+				// retiring the live half here is what keeps a card from counting one response twice. Only an assistant
+				// message ends a response — retiring on a tool result would drop the counters of a response that is
+				// still arriving.
+				if (event.message.role === "assistant") live.end();
 				// The final turn is logged, not counted: it is the guarantee, not more work by the child.
 				if (inFinalTurn) break;
 				if (event.message.role === "assistant") {
@@ -362,6 +409,10 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 				break;
 			}
 			case "tool_execution_start": {
+				// A call can only start executing after the response that made it, so a live response here is one whose
+				// `message_end` this run never saw — a provider that threw mid-stream, or an abort. Retire it: a card
+				// told the child is still writing would keep saying so for the whole tool call.
+				live.end();
 				toolCalls++;
 				runningTools.add(event.toolCallId);
 				lastTool = event.toolName;
@@ -486,6 +537,10 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 	}
 
 	try {
+		// Whatever happened above, nothing is streaming now: an aborted or timed-out run has no `message_end` for the
+		// response it was cut off in, and the last snapshot a frontend ever receives must not describe a live child
+		// that stopped existing three events ago.
+		live.end();
 		emit();
 	} catch {
 		/* the card is about to be replaced by the result; a dead progress hook is not the run's problem */
@@ -608,6 +663,14 @@ async function settleAbort(session: AgentSession, signal: AbortSignal): Promise<
 
 /** FM-16: past 90 % of the window the child is told to conclude. */
 export const OVERFLOW_RATIO = 0.9;
+
+/**
+ * How often a streaming child may re-send its snapshot. Half the idle heartbeat (`index.ts`), because a sample is
+ * only worth its freshness when a rate can be divided out of two of them: two seconds apart is a rate of the last
+ * two seconds, one second apart is a rate the human can watch. Bounded on purpose — every tick is a
+ * `tool_execution_update` on the wire, in a parent session that is also streaming.
+ */
+export const LIVE_PROGRESS_TICK_MS = 1_000;
 
 /** At most two "conclude now" asks per run: one per reason, and a reason never repeats. */
 export const MAX_STEERS = 2;

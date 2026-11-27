@@ -392,6 +392,137 @@ describe("the live card (phase, thinking, files)", () => {
 	});
 });
 
+describe("the live sample (speed, tokens, streaming text)", () => {
+	const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+	/** An assistant event whose message carries pi's own request-start stamp. */
+	const at = (startedAt: number, content: unknown[], delta?: Record<string, unknown>) => ({
+		type: "message_update",
+		message: { role: "assistant", content, timestamp: startedAt, usage: { output: 0 } },
+		...(delta ? { assistantMessageEvent: delta } : {}),
+	});
+
+	it("reports the response in flight, and retires it the moment it lands", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const progress: RunProgress[] = [];
+		const startedAt = Date.now() - 1_500;
+		const run = runChild({
+			...input({ onProgress: (p) => progress.push(p) }),
+			hardSlackMs: 60_000,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.({ type: "message_start", message: { role: "assistant", content: [], timestamp: startedAt } });
+		spy.emit?.(at(startedAt, [{ type: "thinking", thinking: "x" }], { type: "thinking_delta", contentIndex: 0, delta: "a".repeat(400) }));
+		const live = progress.at(-1)!.stream!;
+		// Measured from the message's own stamp, not from the event: the card is told how long this response has
+		// been running, which is the half of a speed the run's wall clock cannot answer.
+		expect(live).toMatchObject({ turn: 1, channel: "thinking", chars: 400, estimated: true });
+		expect(live.ms).toBeGreaterThanOrEqual(1_500);
+		expect(live.outputTokens).toBe(100);
+		expect(progress.at(-1)!.phase).toBe("thinking");
+		// The response ends: its numbers join `generated` and the live half goes away, so no response is counted
+		// twice and a settled card never shows a "still streaming" line.
+		spy.emit?.(at(startedAt, [{ type: "thinking", thinking: "done thinking" }]));
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "done thinking" }], stopReason: "stop" } });
+		spy.release?.();
+		await run;
+		expect(progress.at(-1)!.stream).toBeUndefined();
+		// The bill travels too: a running card used to have the duration and none of the cost.
+		expect(progress.at(-1)!.usage?.totalTokens).toBe(15);
+	});
+
+	it("paces the live snapshots instead of forwarding every token", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const progress: RunProgress[] = [];
+		const startedAt = Date.now();
+		const run = runChild({
+			...input({ onProgress: (p) => progress.push(p) }),
+			hardSlackMs: 60_000,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.({ type: "message_start", message: { role: "assistant", content: [], timestamp: startedAt } });
+		spy.emit?.(at(startedAt, [], { type: "text_delta", contentIndex: 0, delta: "one" }));
+		const afterFirst = progress.length;
+		// A provider streams dozens of these per second; each one is counted, and none of them is a wire event.
+		for (let i = 0; i < 20; i++) spy.emit?.(at(startedAt, [], { type: "text_delta", contentIndex: 0, delta: "x" }));
+		expect(progress.length).toBe(afterFirst);
+		// A suppressed tick costs a reader one sample and never a token: the deltas were counted while they were
+		// dropped, and the next event that must be reported anyway — here the phase moving to "writing" — carries all
+		// of them, because every snapshot is cumulative for the response rather than a delta of the last one.
+		spy.emit?.(at(startedAt, [{ type: "text", text: "onexxxxxxxxxxxxxxxxxxxxxxxx" }], { type: "text_delta", contentIndex: 0, delta: "x" }));
+		expect(progress.at(-1)!.phase).toBe("writing");
+		expect(progress.at(-1)!.stream!.chars).toBe(24);
+		spy.release?.();
+		await run;
+	});
+
+	it("keeps counting a response that a tool result's message_end did not end", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const progress: RunProgress[] = [];
+		const startedAt = Date.now() - 300;
+		const run = runChild({
+			...input({ onProgress: (p) => progress.push(p) }),
+			hardSlackMs: 60_000,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.(at(startedAt, [], { type: "text_delta", contentIndex: 0, delta: "abc" }));
+		expect(progress.at(-1)!.stream).toMatchObject({ chars: 3 });
+		// pi ends the *tool result* message with the same event name. Only an assistant message ends a response, and
+		// retiring on the wrong one would zero the counters of a child that is still writing.
+		spy.emit?.({ type: "message_end", message: { role: "toolResult", toolCallId: "c", toolName: "bash", content: [{ type: "text", text: "ok" }] } });
+		expect(progress.at(-1)!.stream).toMatchObject({ chars: 3 });
+		spy.emit?.(at(startedAt, [{ type: "text", text: "abcdef" }], { type: "text_delta", contentIndex: 0, delta: "def" }));
+		expect(progress.at(-1)!.stream).toMatchObject({ chars: 6, channel: "text" });
+		spy.release?.();
+		await run;
+	});
+
+	it("says nothing is streaming on the last snapshot of a run that never saw its message_end", async () => {
+		// A provider that throws mid-stream, or an abort, leaves the response in flight: the last thing a frontend
+		// is told must not describe a child that stopped existing three events ago.
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const progress: RunProgress[] = [];
+		const controller = new AbortController();
+		const startedAt = Date.now() - 400;
+		const run = runChild({
+			...input({ signal: controller.signal, onProgress: (p) => progress.push(p) }),
+			hardSlackMs: 60_000,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.(at(startedAt, [], { type: "thinking_delta", contentIndex: 0, delta: "a sentence with no end" }));
+		expect(progress.at(-1)!.stream).toBeDefined();
+		controller.abort();
+		await run;
+		expect(progress.at(-1)!.stream).toBeUndefined();
+	});
+
+	it("carries nothing live between responses, so a card waiting on a tool says so", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const progress: RunProgress[] = [];
+		const startedAt = Date.now() - 500;
+		const run = runChild({
+			...input({ onProgress: (p) => progress.push(p) }),
+			hardSlackMs: 60_000,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.(at(startedAt, [], { type: "toolcall_delta", contentIndex: 0, delta: '{"command": "npm test"}' }));
+		expect(progress.at(-1)!.stream).toMatchObject({ channel: "toolCall", tail: '{"command": "npm test"}' });
+		// The call is made, and the model is silent while `bash` runs: no live text, and the tool is what shows.
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: "c", name: "bash", arguments: {} }], stopReason: "toolUse" } });
+		spy.emit?.({ type: "tool_execution_start", toolCallId: "c", toolName: "bash", args: {} });
+		expect(progress.at(-1)!.stream).toBeUndefined();
+		expect(progress.at(-1)!.phase).toBe("calling");
+		spy.emit?.({ type: "tool_execution_end", toolCallId: "c", toolName: "bash", result: {}, isError: false });
+		spy.release?.();
+		await run;
+	});
+});
+
 describe("usage and transcripts", () => {
 	it("sums assistant usage for the footer (A9)", () => {
 		const usage = totalUsage([

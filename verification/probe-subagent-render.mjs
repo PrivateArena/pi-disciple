@@ -60,8 +60,26 @@ const runningDetails = progressDetails(
 		elapsedMs: 12_000,
 		phase: "calling",
 		reasoning: { turns: [{ turn: 1, text: "Start with the tree, then the manifest." }], truncated: false },
+		usage: { totalTokens: 18_400 },
 	},
 	{ role: "explore", task: "Read package.json and summarize it", model: "local/qwen3.8-flash-next (inherited)", shimTools: ["read", "bash"], nestedCalls: 3 },
+);
+
+// The case the live sample exists for: a response in flight, so a card has a speed to print and the child's own
+// words to print, while `generated` alone would have shown neither.
+const streamingDetails = progressDetails(
+	{
+		turns: 1,
+		toolCalls: 2,
+		lastTool: "read",
+		elapsedMs: 31_000,
+		phase: "thinking",
+		generated: { outputTokens: 620, ms: 9_000 },
+		stream: { turn: 2, ms: 2_400, decodeMs: 1_900, chars: 1_120, outputTokens: 280, estimated: true, channel: "thinking", tail: "the manifest lists no runtime deps, so check the lockfile next" },
+		reasoning: { turns: [{ turn: 1, text: "Start with the tree, then the manifest." }], truncated: false },
+		usage: { totalTokens: 18_400 },
+	},
+	{ role: "explore", task: "Read package.json and summarize it", model: "local/qwen3.8-flash-next (inherited)", shimTools: ["read", "bash"], nestedCalls: 2 },
 );
 
 const width = Number(process.argv[2] ?? 100);
@@ -87,6 +105,8 @@ console.log("=== settled details (what a frontend parses) ===");
 console.log(JSON.stringify(settledDetails, null, 1));
 console.log("\n=== running (partial) details ===");
 console.log(JSON.stringify(runningDetails, null, 1));
+console.log("\n=== streaming details (a response in flight) ===");
+console.log(JSON.stringify(streamingDetails, null, 1));
 // The header Pendant draws instead of our renderers. If this is missing, the card falls back to naming
 // the tool, and the role never appears: a recognized subagent tool's renderers are not used there.
 console.log("\n=== details.pendant (Pendant's card header; pi's terminal ignores this object) ===");
@@ -132,6 +152,9 @@ for (const expanded of [false, true]) {
 }
 attempt("renderResult(running partial update)", () =>
 	renderSubagentResult(runningResult, { expanded: false, isPartial: true }, theme).render(width),
+);
+attempt("renderResult(response in flight: live speed and streaming thinking)", () =>
+	renderSubagentResult({ content: [{ type: "text", text: "subagent running" }], details: streamingDetails }, { expanded: false, isPartial: true }, theme).render(width),
 );
 
 // Same call shape pi's ToolExecutionComponent uses: only { content, details } reach the renderer.

@@ -248,6 +248,41 @@ describe("result mapping", () => {
 			"subagent running · turn 4 · 7 calls · bash · 22s · 5 tools",
 		);
 	});
+
+	it("puts the run's speed on the progress line while the child writes", () => {
+		// The measured pair alone: 240 tokens in 4 s of generating, whatever the 22 s of wall clock says.
+		expect(
+			formatProgress({ turns: 1, toolCalls: 0, elapsedMs: 22_000, phase: "thinking", generated: { outputTokens: 240, ms: 4_000 } }, 5),
+		).toBe("subagent running · turn 1 · 0 calls · thinking · 22s · 5 tools · 60 t/s");
+		// The response in flight is enough on its own, which is the point: the first answer of a run used to be
+		// a card that said nothing about how fast it was arriving.
+		expect(
+			formatProgress(
+				{ turns: 0, toolCalls: 0, elapsedMs: 3_000, phase: "thinking", stream: { turn: 1, ms: 2_000, decodeMs: 2_000, chars: 3_200, outputTokens: 800, estimated: true } },
+				5,
+			),
+		).toBe("subagent running · turn 0 · 0 calls · thinking · 3s · 5 tools · ~400 t/s");
+	});
+
+	it("leaves the response in flight off the settled card", () => {
+		// A finished run has nothing streaming, and a frontend that drew the live line from a stale field would
+		// be showing a child that no longer exists.
+		const settled = composeResult(
+			child({
+				generated: { outputTokens: 100, ms: 2_000 },
+				usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			}),
+			"explore",
+			20_000,
+			5_000,
+		);
+		expect(settled.details.stream).toBeUndefined();
+		expect(settled.details.generated).toEqual({ outputTokens: 100, ms: 2_000 });
+		// The bill the running card showed is still there when the run ends.
+		expect(settled.details.usage?.totalTokens).toBe(15);
+		// A run that reported nothing prints no number rather than a zero.
+		expect(composeResult(child({}), "explore", 20_000, 5_000).details.usage).toBeUndefined();
+	});
 });
 
 describe("limits file", () => {

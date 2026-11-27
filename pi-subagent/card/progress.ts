@@ -10,12 +10,16 @@
 import type { RunProgress } from "../child.ts";
 import type { CeilingReport } from "../budget/ceiling-vocabulary.ts";
 import type { RoleId } from "../roles.ts";
-import { cardFields, type SubagentDetails } from "./details.ts";
+import { cardFields, formatRate, type SubagentDetails } from "./details.ts";
 
 export function formatProgress(progress: RunProgress, toolCount: number): string {
+	const rate = formatRate(progress.generated, progress.stream);
 	return (
 		`subagent running · turn ${progress.turns} · ${progress.toolCalls} calls · ` +
-		`${progress.lastTool ?? "thinking"} · ${Math.round(progress.elapsedMs / 1000)}s · ${toolCount} tools`
+		`${progress.lastTool ?? "thinking"} · ${Math.round(progress.elapsedMs / 1000)}s · ${toolCount} tools` +
+		// The speed is the one number a running child cannot be asked for by reading a file, and the reason the
+		// live sample exists: without it a card is silent about a child that is writing at forty tokens a second.
+		(rate ? ` · ${rate}` : "")
 	);
 }
 
@@ -54,6 +58,10 @@ export function progressDetails(progress: RunProgress, host: ProgressContext): S
 		phase: progress.phase,
 		reasoning: progress.reasoning,
 		generated: progress.generated,
+		// The response in flight, so a card can show a speed and the child's words while they are still arriving
+		// rather than one response late (`streaming.ts`); and the running bill, which used to appear only at the end.
+		stream: progress.stream,
+		usage: progress.usage,
 		childSessionFile: progress.childSessionFile,
 		turnLogFile: progress.turnLogFile,
 		ceiling: host.ceiling,
@@ -63,6 +71,6 @@ export function progressDetails(progress: RunProgress, host: ProgressContext): S
 		sampling: host.sampling,
 		shimTools: host.shimTools,
 		nestedCalls: host.nestedCalls,
-		...cardFields(host, { toolCalls: progress.toolCalls, elapsedMs: progress.elapsedMs }),
+		...cardFields(host, { toolCalls: progress.toolCalls, elapsedMs: progress.elapsedMs, usage: progress.usage }),
 	};
 }

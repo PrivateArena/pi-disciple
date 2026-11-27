@@ -17,6 +17,8 @@ import type { Usage } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import type { Exit } from "./run-exit.ts";
 import { formatCeiling, formatDuration, roleDisplayName, taskBody } from "./labels.ts";
+import { clipTail } from "./streaming.ts";
+import { formatRate } from "./card/details.ts";
 import { configuredDefaultRole, type RoleId } from "./roles.ts";
 import type { SubagentDetails } from "./card/details.ts";
 
@@ -38,15 +40,20 @@ export function formatTokenCount(usage: Usage | undefined): string {
 	return total < 1000 ? `${total} token` : `${(total / 1000).toFixed(1)}k token`;
 }
 
+/** How much of a streaming line a collapsed card may spend on what the child is writing right now. */
+export const STREAM_LINE_CHARS = 120;
+
 /**
- * `(4 turns, 7 tool uses, 4.2k token)` — the parenthetical of the status sentence, "" when empty.
+ * `(4 turns, 7 tool uses, 4.2k token, 62 t/s)` — the parenthetical of the status sentence, "" when empty.
  *
  * The token total comes from `result.usage` when the caller passes one, else from `details.tokens`:
  * pi's `ToolExecutionComponent` hands a renderer only `{ content, details }`, so `usage` is there for
- * the model and absent for the card.
+ * the model and absent for the card. The speed comes from the same rule the webview card divides
+ * (`card/details.ts::formatRate`), so the two surfaces divide the same pair — though a card that windows the
+ * figure over a trailing span of generation time will, correctly, print a number that moves differently.
  */
 export function formatRunStats(
-	details: { turns: number; toolCalls: number; tokens?: string },
+	details: { turns: number; toolCalls: number; tokens?: string; generated?: SubagentDetails["generated"]; stream?: SubagentDetails["stream"] },
 	usage: Usage | undefined,
 ): string {
 	const parts: string[] = [];
@@ -54,6 +61,8 @@ export function formatRunStats(
 	if (details.toolCalls > 0) parts.push(`${details.toolCalls} tool use${details.toolCalls === 1 ? "" : "s"}`);
 	const tokens = formatTokenCount(usage) || details.tokens || "";
 	if (tokens) parts.push(tokens);
+	const rate = formatRate(details.generated, details.stream);
+	if (rate) parts.push(rate);
 	return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
@@ -108,6 +117,28 @@ export function formatIdentityLine(details: SubagentDetails, theme: Theme): stri
 }
 
 /**
+ * What the child is writing at this instant, on one line: the channel names it, the tail proves it is live.
+ *
+ * The tail is the newest characters of the response in flight, so it is clipped from the *front* (`clipTail`):
+ * the beginning of a thinking block is the least interesting part of one, and a head clip would show a child
+ * thinking about nothing in particular. This is the reason `streaming.ts` ships the text at all — pi's TUI has the
+ * same problem a webview card has, and a child that has been silent for two minutes looks exactly like one that is
+ * thinking hard about a hard problem.
+ */
+export function formatStreamLine(details: SubagentDetails, theme: Theme): string {
+	const stream = details.stream;
+	if (!stream?.tail) return "";
+	// A call whose name has not arrived yet is still the child writing: naming it "tool" would be a guess, and a
+	// card that guesses once will be believed for the whole run.
+	const label =
+		stream.channel === "toolCall" ? (stream.tool ? `calling ${stream.tool}` : "writing a call") : stream.channel === "text" ? "writing" : "thinking";
+	// One line, so every whitespace run — including the newline a model puts between two thoughts — becomes a space,
+	// and the whole line is clipped, so the constant is the width a card gets rather than the width of its tail.
+	const text = stream.tail.replace(/\s+/g, " ").trim();
+	return theme.fg("dim", `${label}: ${clipTail(text, Math.max(1, STREAM_LINE_CHARS - label.length - 2))}`);
+}
+
+/**
  * The hint that says how to read the rest. pi's own expand keybinding when a theme is loaded; in a
  * test, or a frontend that renders the block itself, a plain phrase — the key is user-configurable,
  * so it is never hardcoded.
@@ -145,13 +176,23 @@ export function formatResultBlock(
 	if (details.exit) return `${status}\n${formatIdentityLine(details, theme)}\n\n${formatReportBody(details, report, expanded, theme)}`;
 	// Running: the activity line is the payload — a frontend with no update at all has nothing to say.
 	// The task is not repeated here: the call block above the card already prints it whole.
-	const activity = details.activity ? `\n${theme.fg("dim", `last call: ${details.activity}`)}` : "";
+	const lines = [status];
+	// What the child is writing now, above what it last called: the live line is the reason to look at the card,
+	// the old one is only what the child did while nobody was watching.
+	const live = formatStreamLine(details, theme);
+	if (live) lines.push(live);
+	// The call being written and the call that last started executing are two facts, and both are worth a line —
+	// unless they name the same tool, which is the common case of a child calling what it just finished calling.
+	const streamingCall = details.stream?.channel === "toolCall" ? details.stream.tool : undefined;
+	const lastCall = details.activity && streamingCall === details.activity ? "" : `last call: ${details.activity}`;
+	if (lastCall) lines.push(theme.fg("dim", lastCall));
 	// The retune is said while the run is live, not only after it: a 40-minute child on parameters the human
 	// cannot see is a run whose request nobody can check before it is spent.
 	const retune = [details.thinking ? `thinking: ${details.thinking}` : "", details.sampling ? `sampling: ${details.sampling}` : ""]
 		.filter(Boolean)
 		.join(" · ");
-	return `${status}${activity}${retune ? `\n${theme.fg("dim", retune)}` : ""}`;
+	if (retune) lines.push(theme.fg("dim", retune));
+	return lines.join("\n");
 }
 
 /** What the call title needs beyond the args, because a title is drawn before the call is settled. */

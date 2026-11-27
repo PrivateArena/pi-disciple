@@ -10,9 +10,11 @@ import {
 	formatResultBlock,
 	formatRunStats,
 	formatStatusLine,
+	formatStreamLine,
 	formatTokenCount,
 	renderSubagentCall,
 	renderSubagentResult,
+	STREAM_LINE_CHARS,
 } from "../render.ts";
 import { composeResult, progressDetails, uiStatus, cardFields, formatTokens, previewOf, clip, type SubagentDetails } from "../run.ts";
 import type { ChildResult } from "../child.ts";
@@ -67,6 +69,37 @@ describe("duration and token formatting", () => {
 	it("builds the parenthetical only from what the run did", () => {
 		expect(formatRunStats({ turns: 2, toolCalls: 1 }, usage(4200))).toBe(" (2 turns, 1 tool use, 4.2k token)");
 		expect(formatRunStats({ turns: 0, toolCalls: 0 }, undefined)).toBe("");
+	});
+
+	it("puts the generation speed beside the token count, never the wall clock's", () => {
+		// 240 tokens in 4 s of generating, while the run has been alive for a minute of tool calls.
+		const settled = { turns: 2, toolCalls: 1, tokens: "4.2k token", generated: { outputTokens: 240, ms: 4_000 }, elapsedMs: 60_000 };
+		expect(formatRunStats(settled, usage(4200))).toBe(" (2 turns, 1 tool use, 4.2k token, 60 t/s)");
+		// Nothing counted yet, so nothing to print: an estimated zero is the number a reader believes.
+		expect(formatRunStats({ turns: 0, toolCalls: 0, generated: { outputTokens: 4, ms: 60_000 } }, undefined)).toBe("");
+	});
+
+	it("reads the child's streaming text off the channel it is arriving on", () => {
+		const live = (stream: SubagentDetails["stream"]) => formatStreamLine({ ...details(), stream }, theme);
+		expect(live(undefined)).toBe("");
+		expect(live({ turn: 2, ms: 3_000, chars: 40, outputTokens: 10, estimated: true, channel: "thinking", tail: "so the gate is evaluated per fact" }))
+			.toBe("thinking: so the gate is evaluated per fact");
+		expect(
+			live({ turn: 2, ms: 1_000, chars: 30, outputTokens: 8, estimated: true, channel: "toolCall", tool: "bash", tail: '{"command": "npm test"' }),
+		).toBe('calling bash: {"command": "npm test"');
+		expect(live({ turn: 2, ms: 1_000, chars: 30, outputTokens: 8, estimated: true, channel: "toolCall", tail: "nothing named yet" })).toBe(
+			"writing a call: nothing named yet",
+		);
+		expect(live({ turn: 3, ms: 500, chars: 12, outputTokens: 3, estimated: true, channel: "text", tail: "Findings: the\n  gate lives here" }))
+			.toBe("writing: Findings: the gate lives here");
+	});
+
+	it("keeps the newest characters of a streaming line, because the old ones proved it is alive already", () => {
+		const tail = `preface ${"x".repeat(400)}`;
+		const line = formatStreamLine({ ...details(), stream: { turn: 1, ms: 1, chars: 0, outputTokens: 0, estimated: true, channel: "thinking", tail } }, theme);
+		// The constant bounds the whole line, label and ellipsis included, so a card can rely on it.
+		expect(line.length).toBeLessThanOrEqual(STREAM_LINE_CHARS);
+		expect(line.startsWith("thinking: …")).toBe(true);
 	});
 
 	it("falls back to the details' own token total, since pi hands a renderer only content and details", () => {
@@ -162,6 +195,40 @@ describe("the result block", () => {
 		expect(rendered).not.toContain("survey the gate");
 	});
 
+	it("shows what the child is writing, and does not say it twice", () => {
+		const streaming = progressDetails(
+			{
+				turns: 1,
+				toolCalls: 1,
+				lastTool: "bash",
+				elapsedMs: 8_000,
+				phase: "thinking",
+				stream: { turn: 2, ms: 2_000, decodeMs: 2_000, chars: 400, outputTokens: 100, estimated: true, channel: "thinking", tail: "check the deps first" },
+			},
+			{ role: "explore", task: "survey the gate", shimTools: ["read"], nestedCalls: 1 },
+		);
+		const rendered = formatResultBlock(streaming, { content: [{ type: "text", text: "subagent running" }], details: streaming }, false, theme);
+		expect(rendered).toContain("thinking: check the deps first");
+		// The speed is on the status line, not only in `details`: a terminal has nothing else to read it from.
+		expect(rendered).toContain("50 t/s");
+		expect(rendered).toContain("last call: bash");
+		// A call whose arguments are streaming is the same fact as `activity`; one line says it.
+		const calling = progressDetails(
+			{
+				turns: 1,
+				toolCalls: 1,
+				lastTool: "bash",
+				elapsedMs: 8_000,
+				phase: "thinking",
+				stream: { turn: 2, ms: 400, chars: 20, outputTokens: 5, estimated: true, channel: "toolCall", tool: "bash", tail: '{"command": "npm' },
+			},
+			{ role: "explore", task: "survey the gate", shimTools: ["read"], nestedCalls: 1 },
+		);
+		const second = formatResultBlock(calling, { content: [{ type: "text", text: "subagent running" }], details: calling }, false, theme);
+		expect(second).toContain('calling bash: {"command": "npm');
+		expect(second).not.toContain("last call: bash");
+	});
+
 	it("carries the run's speed counters, live and settled",
 		() => {
 			// The card divides these; `elapsedMs` and `tokens` are the wall clock and the bill, not a speed.
@@ -245,6 +312,7 @@ describe("progress details", () => {
 
 	it("say what the child is doing, and where its two files are, while it still runs", () => {
 		const trail = { turns: [{ turn: 3, text: "grep the policy first, then read the gate" }], truncated: false };
+		const stream = { turn: 3, ms: 1_200, chars: 400, outputTokens: 100, estimated: true, channel: "thinking" as const, tail: "then read the gate" };
 		const update = progressDetails(
 			{
 				turns: 3,
@@ -253,6 +321,8 @@ describe("progress details", () => {
 				elapsedMs: 8_000,
 				phase: "writing",
 				reasoning: trail,
+				stream,
+				usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 1_500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 				childSessionFile: "/tmp/agent/sessions/subagent/child.jsonl",
 				turnLogFile: "/tmp/pi-subagent/run.jsonl",
 			},
@@ -260,6 +330,12 @@ describe("progress details", () => {
 		);
 		expect(update.phase).toBe("writing");
 		expect(update.reasoning).toEqual(trail);
+		// The response in flight, so a webview card can print a speed and the child's words while they arrive.
+		expect(update.stream).toEqual(stream);
+		// The bill too, and the same figure pre-formatted for a frontend that prints a string: both used to appear
+		// only once the run had finished.
+		expect(update.usage?.totalTokens).toBe(1_500);
+		expect(update.tokens).toBe("1.5k token");
 		// The paths the settled card already shows, while the child is still writing to them.
 		expect(update.childSessionFile).toBe("/tmp/agent/sessions/subagent/child.jsonl");
 		expect(update.turnLogFile).toBe("/tmp/pi-subagent/run.jsonl");
