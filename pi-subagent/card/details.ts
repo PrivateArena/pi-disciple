@@ -10,6 +10,7 @@
 
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ChildResult, RunPhase } from "../child.ts";
+import type { GenerationStats } from "../child-messages.ts";
 import type { ReasoningTrail } from "../reasoning.ts";
 import type { CeilingReport } from "../budget/ceiling-vocabulary.ts";
 import type { ReportReason, ReportSource } from "../final-report.ts";
@@ -103,6 +104,12 @@ export interface SubagentDetails extends SubagentCardFields {
 	exit?: ChildResult["exit"];
 	turns: number;
 	toolCalls: number;
+	/**
+	 * What the child's model has produced and how long generating it took, live on every progress tick and kept
+	 * on the settled card. A card divides the two for a tokens-per-second readout; `elapsedMs` and `tokens` are the
+	 * run's wall clock and its whole bill, neither of which is a speed. Absent on a runtime that predates it.
+	 */
+	generated?: GenerationStats;
 	/**
 	 * The child's transcript. Reported while the run is live too, and absent until pi has actually written the file
 	 * — a path invented here is a path a human clicks on.

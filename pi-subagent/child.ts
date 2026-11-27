@@ -32,6 +32,8 @@ import {
 	lastAssistantError,
 	lastAssistantMessage,
 	lastAssistantText,
+	generationStats,
+	type GenerationStats,
 	totalUsage,
 } from "./child-messages.ts";
 import { callTextEvidence } from "./call-text.ts";
@@ -89,6 +91,12 @@ export interface RunProgress {
 	childSessionFile?: string;
 	/** The harness's run log, when `subagent.debugLog` is on; absent exactly as in the settled result. */
 	turnLogFile?: string;
+	/**
+	 * What the child's model has written and the generation time it claimed, live. The pair a card divides to
+	 * say how fast the run is going — `elapsedMs` is wall clock and counts the tools the child waited on.
+	 * Absent only where nothing has finished a response yet.
+	 */
+	generated?: GenerationStats;
 }
 
 export interface ChildResult {
@@ -99,6 +107,8 @@ export interface ChildResult {
 	childSessionFile?: string;
 	childSessionId?: string;
 	usage?: Usage;
+	/** The same counters the live card was given, so a settled card can state the run's speed. */
+	generated?: GenerationStats;
 	error?: string;
 	/** Absent when no budget was spent; present whenever the ceiling was reached, extended or not. */
 	ceiling?: CeilingReport;
@@ -258,6 +268,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			// pi's own fields, both assigned only once the file exists — undefined before that is the truth.
 			childSessionFile: session.sessionFile,
 			turnLogFile: log.file,
+			generated: generationStats(session.messages),
 		});
 	};
 	const contextWindow = input.model?.contextWindow ?? 0;
@@ -500,6 +511,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		childSessionFile: session.sessionFile,
 		childSessionId: safeSessionId(session),
 		usage: totalUsage(session.messages),
+		generated: generationStats(session.messages),
 		error: errorText ?? (finalExit === "error" ? providerError : undefined),
 		reportSource: source,
 		...(reportReason ? { reportReason } : {}),

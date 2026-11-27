@@ -125,6 +125,8 @@ export function composeResult(
 			reasoning: result.reasoning,
 			turns: result.turns,
 			toolCalls: result.toolCalls,
+			// The live card's speed counters, kept so a card opened after the run still says how fast it went.
+			generated: result.generated,
 			childSessionFile: sessionFile,
 			childSessionId,
 			truncated: cut.truncated,

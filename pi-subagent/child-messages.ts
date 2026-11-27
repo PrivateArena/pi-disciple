@@ -102,6 +102,43 @@ export function lastAssistantText(messages: readonly AgentMessage[]): string {
 	return "";
 }
 
+/**
+ * What the model produced, and the time it spent producing it — the two numbers a tokens-per-second
+ * readout needs.
+ *
+ * A run's `elapsedMs` is wall clock, and most of a child's wall clock is its tools: divide output tokens by
+ * it and you get "how often this child paused", not how fast the model writes. Providers report tokens per
+ * second of *generation*, so the comparable figure needs the same denominator, which pi already stamps on
+ * every assistant response as `durationMs` (monotonic, request start to response end).
+ */
+export interface GenerationStats {
+	/** Output tokens of the responses counted in {@link ms} — thinking included, `output` covers it. */
+	outputTokens: number;
+	/** Summed generation time of exactly those responses, so the two halves always describe the same set. */
+	ms: number;
+}
+
+/**
+ * The run's generation counters, read off the messages it has produced.
+ *
+ * A response is counted only when it reports **both** halves: tokens with no duration would raise the
+ * numerator of a rate whose denominator is missing, which is a fast-looking child that is really a stalled one.
+ * So an in-flight message (usage arrives at the first block end, `durationMs` only when the response ends)
+ * joins the totals at the end of its response and never before.
+ */
+export function generationStats(messages: readonly AgentMessage[]): GenerationStats {
+	let outputTokens = 0;
+	let ms = 0;
+	for (const message of messages) {
+		if (message.role !== "assistant") continue;
+		const durationMs = (message as { durationMs?: number }).durationMs;
+		if (typeof durationMs !== "number" || !Number.isFinite(durationMs)) continue;
+		outputTokens += message.usage?.output ?? 0;
+		ms += Math.max(0, durationMs);
+	}
+	return { outputTokens, ms };
+}
+
 export function totalUsage(messages: readonly AgentMessage[]): Usage | undefined {
 	const blank: Usage = {
 		input: 0,

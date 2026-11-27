@@ -17,6 +17,7 @@ import {
 	type RunPhase,
 	type RunProgress,
 } from "../child.ts";
+import { generationStats } from "../child-messages.ts";
 import { ROLES } from "../roles.ts";
 import { buildShims, type ShimHost } from "../shims.ts";
 import { tempDir } from "../../test/temp-sandbox.ts";
@@ -399,6 +400,22 @@ describe("usage and transcripts", () => {
 		] as never);
 		expect(usage?.totalTokens).toBe(12);
 		expect(totalUsage([] as never)).toBeUndefined();
+	});
+
+	it("counts only the responses that reported both tokens and time (A9)", () => {
+		expect(
+			generationStats([
+				// A response that ended: pi stamped both halves, so it is a rate.
+				{ role: "assistant", content: [], usage: { output: 40 }, durationMs: 2_000 },
+				// One still streaming: `usage` arrives at the first block end, the duration only at the response's.
+				// Counting its tokens without its time would make a stalled child look fast.
+				{ role: "assistant", content: [], usage: { output: 10 } },
+				{ role: "user", content: [], usage: { output: 999 }, durationMs: 1 },
+				// A tool is time too, but not generation: neither half belongs to the model.
+				{ role: "toolResult", content: [], durationMs: 5_000 },
+			] as never),
+		).toEqual({ outputTokens: 40, ms: 2_000 });
+		expect(generationStats([] as never)).toEqual({ outputTokens: 0, ms: 0 });
 	});
 
 	it("keeps the newest transcripts and deletes the rest (FM-15)", async () => {

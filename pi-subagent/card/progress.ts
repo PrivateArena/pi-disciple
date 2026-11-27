@@ -53,6 +53,7 @@ export function progressDetails(progress: RunProgress, host: ProgressContext): S
 		// all reported live, so a running card is not the poorer cousin of a settled one.
 		phase: progress.phase,
 		reasoning: progress.reasoning,
+		generated: progress.generated,
 		childSessionFile: progress.childSessionFile,
 		turnLogFile: progress.turnLogFile,
 		ceiling: host.ceiling,

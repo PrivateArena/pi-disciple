@@ -162,6 +162,23 @@ describe("the result block", () => {
 		expect(rendered).not.toContain("survey the gate");
 	});
 
+	it("carries the run's speed counters, live and settled",
+		() => {
+			// The card divides these; `elapsedMs` and `tokens` are the wall clock and the bill, not a speed.
+			const running = progressDetails(
+				{ turns: 1, toolCalls: 0, elapsedMs: 8_000, phase: "thinking", generated: { outputTokens: 120, ms: 3_000 } },
+				{ role: "explore", task: "survey the gate", shimTools: [], nestedCalls: 0 },
+			);
+			expect(running.generated).toEqual({ outputTokens: 120, ms: 3_000 });
+			const settled = composeResult(
+				child({ generated: { outputTokens: 200, ms: 4_000 } }),
+				"review",
+				20_000,
+				1_000,
+			);
+			expect(settled.details.generated).toEqual({ outputTokens: 200, ms: 4_000 });
+		});
+
 	it("titles the call with the role, and admits when the role is not the model's",
 		() => {
 			// The role leads the title: it is the one part a narrow card must not lose to truncation. The
