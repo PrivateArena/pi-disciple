@@ -4,7 +4,7 @@ import { reportFileFor } from "../child.ts";
 import type { ChildResult } from "../child.ts";
 import { loadSubagentLimits } from "../config-file.ts";
 import { DEFAULT_SUBAGENT_LIMITS } from "../../pi-gate/schema.ts";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../../test/temp-sandbox.ts";
 
@@ -176,13 +176,58 @@ describe("result mapping", () => {
 
 	it("returns the report whole when it fits the byte budget", () => {
 		const report = "a\n".repeat(3000); // 6000 bytes over 3000 lines: pi's 2000-line budget must not apply
-		const result = composeResult(child({ text: report }), "explore", 8_000, 1000, { childSessionFile: "/tmp/c.jsonl" });
-		const text = (result.content[0] as { text: string }).text;
-		expect(text).not.toContain("truncated");
-		expect(text.endsWith(report.trim())).toBe(true);
-		expect(result.details.truncated).toBe(false);
-		expect(result.details.report).toBe(report);
-		expect(result.details.reportFile).toBeUndefined();
+		const dir = tempDir("pi-sub-whole-");
+		try {
+			const result = composeResult(child({ text: report }), "explore", 8_000, 1000, { childSessionFile: join(dir, "c.jsonl") });
+			const text = (result.content[0] as { text: string }).text;
+			expect(text).not.toContain("truncated");
+			expect(text.endsWith(report.trim())).toBe(true);
+			expect(result.details.truncated).toBe(false);
+			expect(result.details.report).toBe(report);
+			// The file exists even though nothing was cut: the path is for the *next* child, not for the byte budget.
+			expect(result.details.reportFile).toBe(join(dir, "c.report.md"));
+			expect(readFileSync(result.details.reportFile!, "utf8")).toContain(report.trim());
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("says the report path on every run, so a hand-off can cite it instead of retyping it", () => {
+		const dir = tempDir("pi-sub-pointer-");
+		try {
+			const result = composeResult(child({ text: "VERDICT: the seam holds." }), "review", 8_000, 1000, {
+				childSessionFile: join(dir, "r.jsonl"),
+				task: "Check the hand-off",
+			});
+			const text = (result.content[0] as { text: string }).text;
+			expect(text).toContain(`report: ${join(dir, "r.report.md")}`);
+			const file = readFileSync(result.details.reportFile!, "utf8");
+			// The header is the harness speaking once at the door: who, whether it finished, whether it is a report.
+			expect(file.startsWith("---\nkind: subagent-report\nrole: review\nexit: done\nreport: final\n")).toBe(true);
+			expect(file).toContain('task: "Check the hand-off"');
+			expect(file).toContain("\n---\n\nVERDICT: the seam holds.\n");
+			// The card's copy stays the child's words, with nothing of ours in front of them.
+			expect(result.details.report).toBe("VERDICT: the seam holds.");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("labels a fragment inside the file a later child will read", () => {
+		const dir = tempDir("pi-sub-salvaged-");
+		try {
+			const result = composeResult(child({ text: "Now I will write the tests.", exit: "timeout", reportSource: "salvaged" }), "explore", 8_000, 1000, {
+				childSessionFile: join(dir, "s.jsonl"),
+			});
+			const file = readFileSync(result.details.reportFile!, "utf8");
+			expect(file).toContain("report: salvaged");
+			expect(file).toContain("warning: the body below is the last message the child managed to send");
+			// A run that left no text at all leaves no file behind either.
+			expect(composeResult(child({ text: "  " }), "explore", 8_000, 1000, { childSessionFile: join(dir, "e.jsonl") }).details.reportFile).toBeUndefined();
+			expect(existsSync(join(dir, "e.report.md"))).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("beyond the byte budget, sends the head and writes the complete report beside the transcript", () => {
@@ -198,7 +243,7 @@ describe("result mapping", () => {
 			expect(result.details.reportFile).toBe(join(dir, "child.report.md"));
 			expect(text).toContain(join(dir, "child.report.md"));
 			expect(text).toContain("Do not re-read the transcript");
-			expect(readFileSync(result.details.reportFile!, "utf8")).toBe(long);
+			expect(readFileSync(result.details.reportFile!, "utf8")).toContain(`\n---\n\n${long}\n`);
 			// The human still gets the whole report on the card, cut or not.
 			expect(result.details.report).toBe(long);
 			expect(result.details.preview).toBe("head");

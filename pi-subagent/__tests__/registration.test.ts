@@ -358,6 +358,8 @@ describe("the delegation system prompt section", () => {
 		expect(text).toMatch(/Reach for `subagent` when/);
 		expect(text).toMatch(/Do not delegate/);
 		expect(text).toMatch(/sees none of this conversation/);
+		// The hand-off rule, without which every report path printed is a token bill the parent pays to ignore.
+		expect(text).toMatch(/report is a path, not a paragraph/);
 		expect(text).toMatch(/review:.*\) — what an unnamed call gets/);
 		for (const name of ROLE_ORDER) expect(text).toContain(name);
 		expect(delegationSectionWords(text)).toBeLessThanOrEqual(DELEGATION_WORD_BUDGET);
@@ -384,6 +386,16 @@ describe("config for the new keys", () => {
 		const loaded = withLimits({ subagent: { defaultRole: "browse" } })();
 		expect(loaded.limits.defaultRole).toBe(DEFAULT_LIMITS.defaultRole);
 		expect(loaded.errors.join(" ")).toContain("defaultRole");
+	});
+
+	it("takes the report-rules file and trims the path it was given", () => {
+		const loaded = withLimits({ subagent: { reportPromptFile: "  .pi/subagent/report-style.md  " } })();
+		expect(loaded.errors).toEqual([]);
+		expect(loaded.limits.reportPromptFile).toBe(".pi/subagent/report-style.md");
+		expect(loaded.origins.reportPromptFile).toContain("config.json");
+		const bad = withLimits({ subagent: { reportPromptFile: 7 } })();
+		expect(bad.limits.reportPromptFile).toBeUndefined();
+		expect(bad.errors.join(" ")).toContain("subagent.reportPromptFile must be a non-empty path");
 	});
 
 	it("takes a default role and the prompt's role list from subagent.roles", () => {

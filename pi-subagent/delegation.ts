@@ -16,8 +16,12 @@ import { MAX_LISTED_ROLES, ROLES, type RoleId, type RoleTable } from "./roles.ts
 /** Section name in pi's structured system prompt (`^[a-z][a-z0-9_-]*$`). */
 export const DELEGATION_SECTION = "delegation";
 
-/** Rough ceiling for the section, asserted in tests: it is sent on every run that delegates. */
-export const DELEGATION_WORD_BUDGET = 260;
+/**
+ * Rough ceiling for the section, asserted in tests: it is sent on every run that delegates. It was 260 up to the
+ * hand-off line, which is the section's cheapest sentence — twenty-odd words per run against a report re-typed
+ * into a `task` at parent output prices, every hop.
+ */
+export const DELEGATION_WORD_BUDGET = 280;
 
 export interface DelegationPromptInput {
 	/** The role an unnamed call gets, from config, so the section never contradicts the tool. */
@@ -52,6 +56,10 @@ export function buildDelegationSection({ defaultRole, roles = ROLES }: Delegatio
 		"To make a child useful:",
 		"- it sees none of this conversation, so put every path, symbol, command and constraint in `task`;",
 		"- say what to report back: file:line, a verdict plus evidence, the exact changes made;",
+		// The hand-off rule, and the reason every run prints a report path: the alternative is the parent typing one
+		// child's words into the next child's task, which is parent output tokens per hop and a second, worse copy of
+		// a report the session already holds.
+		"- a previous child's report is a path, not a paragraph: hand over its result's `report:` line, never re-typed text;",
 		"- the call blocks, and one runs at a time; the child's own calls go through this session's permission checks;",
 		"- roles:",
 		...roleLines(defaultRole, roles).map((line) => `  ${line}`),

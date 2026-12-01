@@ -22,6 +22,7 @@ import type { Role } from "./roles.ts";
 import { buildChildSystemPrompt, CHILD_TASK_WRAPPER } from "./prompt.ts";
 import { NESTED_CALL_CEILING } from "./shims.ts";
 import { childSessionDir } from "./transcript/paths.ts";
+import type { ReportPrompt } from "./report-prompt.ts";
 import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
 import { pickEarlier, type Exit } from "./run-exit.ts";
 import {
@@ -174,6 +175,12 @@ export interface ChildRunInput {
 	debugLogDir?: string;
 	/** The parent's `subagent` tool call id, which names the debug log file. */
 	callId?: string;
+	/**
+	 * The human's reporting rules for this child, already read from `subagent.reportPromptFile`
+	 * (`pi-subagent/report-prompt.ts`; `index.ts` reads it so a bad path is reported to the parent, not to the
+	 * child). It travels as the child's only context file — never as its system prompt, which stays ours.
+	 */
+	reportPrompt?: ReportPrompt;
 	/** The only test seam in this file: replaces `createAgentSession`. */
 	sessionFactory?: (options: CreateAgentSessionOptions) => Promise<{ session: AgentSession }>;
 	/**
@@ -183,7 +190,13 @@ export interface ChildRunInput {
 	onCeiling?: CeilingAskHandler;
 }
 
-/** Stub loader shaped exactly like `P/examples/sdk/12-full-control.ts`: no extensions, no skills. */
+/**
+ * Stub loader shaped exactly like `P/examples/sdk/12-full-control.ts`: no extensions, no skills.
+ *
+ * `contextFiles` is the one hole a human may put in that isolation, and for a single purpose: the project's own
+ * reporting house style (`subagent.reportPromptFile`). Discovery stays off — nothing here is found by globbing,
+ * and no skill list is offered to a child that cannot choose one.
+ */
 export function makeNullLoader(systemPrompt: string, contextFiles: Array<{ path: string; content: string }> = []): ResourceLoader {
 	return {
 		getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
@@ -203,6 +216,9 @@ export function makeNullLoader(systemPrompt: string, contextFiles: Array<{ path:
 export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 	const startedAt = Date.now();
 	const sessionDir = childSessionDir(input.sessionDir);
+	// The child's one context file, if the human wrote reporting rules for it. pi renders these as project context;
+	// an empty list means the isolation is exactly the one it always was.
+	const contextFiles = input.reportPrompt ? [{ path: input.reportPrompt.path, content: input.reportPrompt.content }] : [];
 	const options: CreateAgentSessionOptions = {
 		cwd: input.cwd,
 		agentDir: input.agentDir,
@@ -211,7 +227,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		// A5: the allowlist filters customTools too, so every shim name must be listed here.
 		tools: input.tools.map((tool) => tool.name),
 		customTools: input.tools,
-		resourceLoader: makeNullLoader(buildChildSystemPrompt(input.role, input.cwd)),
+		resourceLoader: makeNullLoader(buildChildSystemPrompt(input.role, input.cwd), contextFiles),
 		sessionManager: SessionManager.create(input.cwd, sessionDir),
 		settingsManager: SettingsManager.inMemory({
 			compaction: { enabled: false },
@@ -241,6 +257,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		timeoutMinutes: input.role.timeoutMinutes,
 		tools: input.tools.map((tool) => tool.name),
 		requireFinalReport: input.requireFinalReport !== false,
+		reportPrompt: input.reportPrompt?.path,
 	});
 
 	let turns = 0;

@@ -69,6 +69,12 @@ export type { ProgressContext } from "./card/progress.ts";
  * was spared. Beyond the cap, the head (the child's conclusion, which is what leads a report) goes to the
  * model and the complete report is written beside the transcript, which the model is told to read. The
  * card always gets the whole report through `details.report`.
+ *
+ * The report file is written on *every* run with a transcript and some text, not only past the cap. The extra
+ * write is a few kilobytes; what it buys is that a report can be handed to the next child as a path instead of
+ * re-typed into its `task` — parent output tokens, paid again per hand-off, for text the parent already has.
+ * The head stays inline either way, because the parent still has to read the conclusion to decide anything: the
+ * file is for the child that comes after, not a reason for the parent to go and fetch.
  */
 export function composeResult(
 	result: ChildResult,
@@ -84,7 +90,7 @@ export function composeResult(
 	const note = reportNote(result.reportSource, body !== "", result.reportReason);
 	const sessionFile = result.childSessionFile ?? extra.childSessionFile;
 	const childSessionId = result.childSessionId ?? extra.childSessionId;
-	const spillFile = cut.truncated ? writeReport(sessionFile, report) : undefined;
+	const spillFile = writeReport(sessionFile, report, { role, exit: result.exit, source: result.reportSource, task: extra.task, atMs: Date.now() });
 	const status = result.exit === "done" ? "DONE" : `INCOMPLETE (${result.exit})`;
 	// A run a human ended is the one result whose explanation outranks its own header: the sentence comes from
 	// the client that stopped it, verbatim, and a bare `INCOMPLETE (aborted)` is what invites a retry of the
@@ -100,6 +106,7 @@ export function composeResult(
 		(extra.model ? `\nmodel: ${extra.model}` : "") +
 		(extra.thinking ? `\nthinking: ${extra.thinking}` : "") +
 		(ceilingNote ? `\n${ceilingNote}` : "") +
+		(spillFile ? `\nreport: ${spillFile}` : "") +
 		(sessionFile ? `\ntranscript: ${sessionFile}` : "") +
 		(result.turnLogFile ? `\nrun log: ${result.turnLogFile}` : "") +
 		(result.error ? `\nerror: ${result.error}` : "");
@@ -107,7 +114,7 @@ export function composeResult(
 	const footer = !cut.truncated
 		? ""
 		: spillFile
-			? `\n\n${cutNote}. The COMPLETE report: ${spillFile} — read that file; it holds nothing but the report. Do not re-read the transcript to recover the rest.]`
+			? `\n\n${cutNote}. The COMPLETE report: ${spillFile} — the same file as the report line above; its header says who wrote it, the rest is the child's own words. Do not re-read the transcript to recover the rest.]`
 			: `\n\n${cutNote}; the rest is in the transcript above.]`;
 	return {
 		content: [{ type: "text", text: `${header}\n\n${note.banner ? `${note.banner}\n\n` : ""}${answer}${footer}` }],
@@ -136,7 +143,8 @@ export function composeResult(
 			elapsedMs,
 			task: extra.task,
 			// A fragment is warned about where it is read: `details.report` is what a frontend that draws its own
-			// card shows as the report, and a spilled file must keep only the child's own words.
+			// card shows as the report, so the banner goes on in front of it, while the spilled file keeps the child's
+			// words verbatim and says what it is in its own header (`transcript/report-spill.ts`) instead.
 			report: note.banner ? `${note.banner}\n\n${report}` : report,
 			...(spillFile ? { reportFile: spillFile } : {}),
 			...cardFields(

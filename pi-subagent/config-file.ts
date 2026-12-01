@@ -193,6 +193,14 @@ export function loadSubagentLimits(cwd: string, trusted: boolean, agentDir: stri
 				loaded.origins.debugLogDir = file;
 			}
 		}
+		if (section.reportPromptFile !== undefined) {
+			const doc = section.reportPromptFile;
+			if (typeof doc !== "string" || !doc.trim()) loaded.errors.push(`${file}: subagent.reportPromptFile must be a non-empty path, ignored`);
+			else {
+				loaded.limits = { ...loaded.limits, reportPromptFile: doc.trim() };
+				loaded.origins.reportPromptFile = file;
+			}
+		}
 		const delegationPrompt = readBoolean(section, "delegationPrompt", `${file}: subagent.delegationPrompt`, loaded.errors);
 		if (delegationPrompt !== undefined) {
 			loaded.limits = { ...loaded.limits, delegationPrompt };

@@ -197,6 +197,12 @@ function limitsSection(input: ConfigViewInput): string[] {
 				: "no — nothing is written outside the child's own transcript dir",
 		],
 		["keepTranscripts", `${limits.keepTranscripts} per role dir`],
+		[
+			"reportPromptFile",
+			limits.reportPromptFile
+				? `${limits.reportPromptFile} — read before every run and handed to the child as its project context, so the project's reporting rules are its own`
+				: "(none — a child reports by the two rules in its own system prompt)",
+		],
 		["model", limits.model ? `"${limits.model}"` : "(unset — inherit the session model)"],
 		["roles", limits.roles ? `${Object.keys(limits.roles).join(", ")} — see the roles section below` : "(none — the three built-ins in roles.ts)"],
 	];

@@ -556,24 +556,40 @@ describe("usage and transcripts", () => {
 		expect(removed).toBe(3);
 	});
 
-	it("takes each report file with its transcript, and sweeps orphans", async () => {
+	it("keeps a report a later child may still be handed, and sweeps the ones past that", async () => {
 		const dir = tempDir("pi-sub-prune-report-");
 		try {
-			// Three runs, newest last, each a transcript plus the report spilled beside it — plus a report whose
-			// transcript was deleted by an earlier pass.
-			for (const name of ["s0", "s1", "s2"]) {
-				writeFileSync(join(dir, `${name}.jsonl`), "{}", "utf8");
-				writeFileSync(reportFileFor(join(dir, `${name}.jsonl`)), "report", "utf8");
+			// Four runs, newest last, each a transcript plus the report spilled beside it — plus a report whose
+			// transcript went in an earlier pass and is now the oldest thing on the disk.
+			for (const name of ["s0", "s1", "s2", "s3"]) {
 				const when = new Date(Date.parse("2026-01-01T00:00:00Z") + Number(name.slice(1)) * 60_000);
+				const report = reportFileFor(join(dir, `${name}.jsonl`));
+				writeFileSync(join(dir, `${name}.jsonl`), "{}", "utf8");
+				writeFileSync(report, "report", "utf8");
 				utimesSync(join(dir, `${name}.jsonl`), when, when);
+				utimesSync(report, when, when);
 			}
+			const oldest = new Date(Date.parse("2025-12-31T00:00:00Z"));
 			writeFileSync(join(dir, "gone.report.md"), "report", "utf8");
+			utimesSync(join(dir, "gone.report.md"), oldest, oldest);
 
 			const removed = await pruneTranscripts(dir, 2);
 			// Only transcripts count as removed — the count is what the model is told, and it means sessions.
-			expect(removed).toBe(1);
-			expect(readdirSync(dir).sort()).toEqual(["s1.jsonl", "s1.report.md", "s2.jsonl", "s2.report.md"]);
-			expect(existsSync(reportFileFor(join(dir, "s0.jsonl")))).toBe(false);
+			expect(removed).toBe(2);
+			expect(readdirSync(dir).sort()).toEqual([
+				"s0.report.md",
+				"s1.report.md",
+				"s2.jsonl",
+				"s2.report.md",
+				"s3.jsonl",
+				"s3.report.md",
+			]);
+			// s2 and s3 keep their reports because their transcripts survived; s1 and s0 keep theirs because their
+			// transcripts only just went — a report handed to a child must outlive the run that made it by `keep`.
+			// The orphan from an earlier pass is the third of those and is swept: the shelf is bounded.
+			expect(existsSync(join(dir, "gone.report.md"))).toBe(false);
+			expect(existsSync(join(dir, "s0.jsonl"))).toBe(false);
+			expect(existsSync(join(dir, "s1.jsonl"))).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -594,6 +610,38 @@ describe("child resilience", () => {
 		const settings = captured?.settingsManager as unknown as { settings: Record<string, unknown> };
 		expect(settings.settings.compaction).toMatchObject({ enabled: false });
 		expect(settings.settings.retry).toMatchObject({ enabled: true, maxRetries: CHILD_RETRIES, maxAgentDelayMs: CHILD_RETRY_MAX_DELAY_MS });
+	});
+
+	it("hands the human's reporting rules to the child as its one context file", async () => {
+		let captured: CreateAgentSessionOptions | undefined;
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		await runChild({
+			...input(),
+			reportPrompt: { path: "/work/repo/.pi/subagent/report-style.md", content: "Lead with the verdict." },
+			sessionFactory: async (options) => {
+				captured = options;
+				return stubSession(spy);
+			},
+		});
+		expect(captured?.resourceLoader?.getAgentsFiles().agentsFiles).toEqual([
+			{ path: "/work/repo/.pi/subagent/report-style.md", content: "Lead with the verdict." },
+		]);
+		// The file is the one hole in the isolation, and still only a known path: nothing is discovered.
+		expect(captured?.resourceLoader?.getSkills().skills).toEqual([]);
+		expect(captured?.resourceLoader?.getExtensions().extensions).toEqual([]);
+	});
+
+	it("gives the child no context file when the config names none", async () => {
+		let captured: CreateAgentSessionOptions | undefined;
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		await runChild({
+			...input(),
+			sessionFactory: async (options) => {
+				captured = options;
+				return stubSession(spy);
+			},
+		});
+		expect(captured?.resourceLoader?.getAgentsFiles().agentsFiles).toEqual([]);
 	});
 
 	it("maps a quiet provider error onto the result instead of reporting DONE", async () => {

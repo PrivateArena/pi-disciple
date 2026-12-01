@@ -25,6 +25,7 @@ import { CEILING_SESSION_MENU_LABEL, createCeilingBroker, offeredSteps, resolveE
 import { currentSessionBudget } from "./budget/session-budget.ts";
 import { loadSubagentLimits, type LoadedLimits, EXTENSION_CONFIG_SLUG } from "./config-file.ts";
 import { resolveChildModel } from "./model-override.ts";
+import { readReportPrompt } from "./report-prompt.ts";
 import { resolveChildRequest, resolveModelPin } from "./child-request.ts";
 import { buildConfigView, buildModelCatalog, COMMAND_ARGS, formatRunning, type SubagentCommandArg } from "./config-view.ts";
 import { buildDelegationSection, DELEGATION_SECTION } from "./delegation.ts";
@@ -195,6 +196,13 @@ export default function piSubagent(pi: ExtensionAPI) {
 			const limits = loaded.limits;
 			if (!limits.enabled) throw new Error("pi-subagent is disabled: set \"subagent\": { \"enabled\": true } in the config file");
 
+			// The human's reporting rules for the child, when the config names a file for them (`subagent.reportPromptFile`).
+			// Read per run rather than with the cached config: a style document is edited between two runs and the next
+			// child is expected to obey it. A missing, empty or oversized file is a notice to the parent — never a
+			// reason to refuse the delegation, and never a silent fall back to "no rules", which is why it is said.
+			const reportPrompt = readReportPrompt(limits.reportPromptFile, ctx.cwd);
+			if (reportPrompt.error) ctx.ui.notify(`[subagent] ${reportPrompt.error}`, "warning");
+
 			// An unnamed call gets the human's configured default, never a guess about the task text: only the
 			// model knows the intent, and it just declined to choose. `roleDefaulted` is carried so the card admits it.
 			// The table is the effective one, so a role added under `subagent.roles` is callable the same way.
@@ -323,6 +331,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 					requireFinalReport: limits.requireFinalReport,
 					debugLog: limits.debugLog,
 					debugLogDir: limits.debugLogDir,
+					reportPrompt: reportPrompt.prompt,
 					callId: toolCallId,
 					onProgress: (progress) => {
 						latest = progress;

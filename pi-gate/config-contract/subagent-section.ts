@@ -287,6 +287,14 @@ export interface SubagentLimits {
 	/** Where those logs go. Absent means `<tmp>/pi-subagent`. */
 	debugLogDir?: string;
 	/**
+	 * A file whose text is handed to every child as its own reporting rules (`subagent.reportPromptFile`), read at
+	 * the start of each run from a path relative to the cwd (`pi-subagent/report-prompt.ts`). Absent means the two
+	 * rules the child's system prompt already carries, and the main agent's `task` text on top of them. What a good
+	 * report looks like is the project's house style, so this is the seam for it; the hand-off's *shape* is not
+	 * house style and stays ours (`pi-subagent/transcript/report-spill.ts`).
+	 */
+	reportPromptFile?: string;
+	/**
 	 * The rungs of the extension dialog (`subagent.extendOptions`), replacing the shipped ladder outright: what the
 	 * file says is what the dialog offers, one entry per rung, smallest-first. Absent means the shipped ladder
 	 * exactly (`pi-subagent/ceiling.ts::EXTENSION_STEPS`).
@@ -443,6 +451,10 @@ export function parseSubagentConfig(raw: unknown, where = "config"): ParsedSubag
 	if (raw.debugLogDir !== undefined) {
 		if (typeof raw.debugLogDir !== "string" || !raw.debugLogDir.trim()) errors.push(`${where}: subagent.debugLogDir must be a non-empty path, ignored`);
 		else limits.debugLogDir = raw.debugLogDir.trim();
+	}
+	if (raw.reportPromptFile !== undefined) {
+		if (typeof raw.reportPromptFile !== "string" || !raw.reportPromptFile.trim()) errors.push(`${where}: subagent.reportPromptFile must be a non-empty path, ignored`);
+		else limits.reportPromptFile = raw.reportPromptFile.trim();
 	}
 	const extendOptions = parseExtendOptions(raw.extendOptions, where, errors);
 	if (extendOptions) limits.extendOptions = extendOptions;

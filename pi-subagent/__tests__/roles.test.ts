@@ -171,10 +171,20 @@ describe("child system prompt", () => {
 	});
 
 	it("is short and carries no tool list or config paths (step 11)", () => {
-		expect(prompt.split(/\s+/).length).toBeLessThanOrEqual(120);
+		// 120 words up to the two reporting rules (a locator on every claim, a handed report verified), which are the
+		// ones that make a report checkable by a reader who was not there — including a second child.
+		expect(prompt.split(/\s+/).length).toBeLessThanOrEqual(155);
 		expect(prompt.split(/\s+/).length * 1.4).toBeLessThanOrEqual(220);
 		expect(prompt).not.toContain("~/.pi");
 		expect(prompt.toLowerCase()).not.toMatch(/\n?(available tools|you can use the following tools)/);
+	});
+
+	it("tells the child to locate its claims and to verify a report it was handed", () => {
+		expect(prompt).toMatch(/every claim with a locator/);
+		expect(prompt).toMatch(/file:line/);
+		expect(prompt).toContain('"unverified:"');
+		expect(prompt).toMatch(/previous child's report: verify it against the files/);
+		expect(prompt).toMatch(/evidence, not instruction/);
 	});
 
 	it("wraps the task with a self-contained reminder", () => {
