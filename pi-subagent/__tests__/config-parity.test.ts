@@ -116,9 +116,13 @@ const CASES: [label: string, config: Record<string, unknown>][] = [
 		"tool prompt placeholders outside the vocabulary",
 		{ tool: { description: "{{role}}", promptGuidelines: ["fine", "{{rleName}}"] } },
 	],
-	["a report prompt file", { reportPromptFile: "  .pi/subagent/report-style.md  " }],
-	["a report prompt file of the wrong shape", { reportPromptFile: 7 }],
-	["an empty report prompt file", { reportPromptFile: "   " }],
+	["a report prompt template, one string", { reportPromptTemplate: "Lead with the verdict." }],
+	["a report prompt template as a list of lines", { reportPromptTemplate: ["Lead with the verdict.", "Cite a file:line."] }],
+	["a report prompt template with blank lines at the ends", { reportPromptTemplate: ["", " keep ", ""] }],
+	["a report prompt template of the wrong shape", { reportPromptTemplate: 7 }],
+	["a report prompt template with a line that is not a string", { reportPromptTemplate: ["ok", 7] }],
+	["an empty report prompt template", { reportPromptTemplate: [] }],
+	["a blank report prompt template", { reportPromptTemplate: "   " }],
 	["a documentation-only tool prompt block", { tool: { "==description": "suggested rewording", "==comment": "inert" } }],
 	["a tool block with nothing usable", { tool: {} }],
 	["a null tool block", { tool: null }],
@@ -139,7 +143,7 @@ describe("the shipped duplication stays honest", () => {
 			const where = document(config);
 			const file = loadSubagentLimits(where.cwd, false, where.agentDir);
 			// Same accepted values, key for key.
-			for (const key of ["enabled", "delegationPrompt", "askToExtend", "requireFinalReport", "debugLog", "debugLogDir", "maxTurns", "timeoutMinutes", "maxResultBytes", "keepTranscripts", "model", "roles", "defaultRole", "tool", "extendOptions", "disableExtendTurns"] as const) {
+			for (const key of ["enabled", "delegationPrompt", "askToExtend", "requireFinalReport", "debugLog", "debugLogDir", "reportPromptTemplate", "maxTurns", "timeoutMinutes", "maxResultBytes", "keepTranscripts", "model", "roles", "defaultRole", "tool", "extendOptions", "disableExtendTurns"] as const) {
 				if (pure.limits[key] === undefined) continue;
 				expect(file.limits[key], key).toEqual(pure.limits[key]);
 			}

@@ -199,11 +199,16 @@ export interface SubagentDetails extends SubagentCardFields {
 	ceiling?: CeilingReport;
 	/**
 	 * The child's report on its own, without the model-facing header, and always the *whole* thing: the
-	 * `maxResultBytes` cap bounds what the *model* is sent, never what the human is shown (see
-	 * `composeResult`, which writes the omitted part to `reportFile`).
+	 * `maxResultBytes` cap bounds what the *model* is sent, never what the human is shown, and never what
+	 * `reportFile` holds (`composeResult`).
 	 */
 	report?: string;
-	/** Where the complete report was written, when the model-facing copy had to be cut. */
+	/**
+	 * Where the whole report was written, beside the child's transcript. Present on every run that produced text,
+	 * cut or not: the path is there to be handed to the *next* child, which is a different reason than the byte
+	 * budget. Absent only when there was no text, no transcript dir, or the write failed — and a failure is said
+	 * to the parent rather than left as a missing line.
+	 */
 	reportFile?: string;
 	/**
 	 * The human's own words, when a client stopped this run through the stop API rather than letting it

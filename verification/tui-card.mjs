@@ -11,6 +11,7 @@
  */
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { makeTemp } from "./temp-sandbox.mjs";
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const sdk = await import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -36,7 +37,7 @@ const result = composeResult(
 		exit: "done",
 		turns: 4,
 		toolCalls: 6,
-		childSessionFile: "/tmp/child.jsonl",
+		childSessionFile: join(makeTemp("pi-card-"), "child.jsonl"),
 		childSessionId: "01a175a1",
 		usage: { totalTokens: 4200 },
 	},

@@ -221,10 +221,34 @@ describe("result mapping", () => {
 			});
 			const file = readFileSync(result.details.reportFile!, "utf8");
 			expect(file).toContain("report: salvaged");
-			expect(file).toContain("warning: the body below is the last message the child managed to send");
+			expect(file).toContain('warning: "the body below is the last message the child managed to send');
 			// A run that left no text at all leaves no file behind either.
 			expect(composeResult(child({ text: "  " }), "explore", 8_000, 1000, { childSessionFile: join(dir, "e.jsonl") }).details.reportFile).toBeUndefined();
 			expect(existsSync(join(dir, "e.report.md"))).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps its front matter something a machine can parse, even on the path that has to warn", () => {
+		const dir = tempDir("pi-sub-frontmatter-");
+		try {
+			const runs = [
+				child({ text: "A report." }),
+				child({ text: "Now I will write the tests.", exit: "timeout", reportSource: "salvaged" }),
+				child({ text: "Rescued.", reportSource: "rescued", reportReason: "malformed" }),
+			];
+			for (const [index, run] of runs.entries()) {
+				const file = composeResult(run, "review", 8_000, 1000, { childSessionFile: join(dir, `m${index}.jsonl`), task: `"quoted" task: with a colon` });
+				const head = readFileSync(file.details.reportFile!, "utf8").split("\n").slice(1);
+				for (const line of head.slice(0, head.indexOf("---"))) {
+					const pair = /^(\w+): (.*)$/.exec(line);
+					expect(pair, line).not.toBe(null);
+					// A plain scalar holding `: ` reads as a nested mapping, which is how a warning becomes a parse error.
+					if (!pair![2].startsWith('"')) expect(pair![2], line).not.toMatch(/\w+: /);
+					else expect(pair![2].endsWith('"'), line).toBe(true);
+				}
+			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -247,6 +271,46 @@ describe("result mapping", () => {
 			// The human still gets the whole report on the card, cut or not.
 			expect(result.details.report).toBe(long);
 			expect(result.details.preview).toBe("head");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("writes the report whole, whatever the parent was made to read", () => {
+		const dir = tempDir("pi-sub-faithful-");
+		try {
+			const transcript = join(dir, "f.jsonl");
+			// Past the cap, carrying the three things a cut or cleaned copy cannot survive: a tail, bytes that are
+			// not ASCII, and text a redactor elsewhere in this repo would have masked.
+			const long = `## Verdict\n\nThe seam holds — vérifie: ${"x".repeat(4000)}\n\nTAIL: token=sk-secret 🎯 last line`;
+			const result = composeResult(child({ text: long }), "review", 200, 1000, { childSessionFile: transcript, task: "Check it" });
+			const file = readFileSync(result.details.reportFile!, "utf8");
+			const body = file.slice(file.indexOf("\n---\n\n") + "\n---\n\n".length);
+			// Byte for byte the child's words, and not the 200 bytes the parent was shown.
+			expect(body).toBe(`${long}\n`);
+			expect(body).toContain("token=sk-secret");
+			expect(Buffer.byteLength(body, "utf8")).toBeGreaterThan(4000);
+			expect(Buffer.byteLength((result.content[0] as { text: string }).text)).toBeLessThan(Buffer.byteLength(body, "utf8"));
+			// The header admits the size of what follows it, so the reader can prove it read all of it.
+			expect(file).toContain(`bytes: ${Buffer.byteLength(`${long}\n`, "utf8")}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("says so out loud when the report could not be written", () => {
+		const dir = tempDir("pi-sub-nospill-");
+		try {
+			// A transcript path in a directory that does not exist: the write cannot land, and the parent must know.
+			const result = composeResult(child({ text: "a whole report" }), "review", 8_000, 1000, {
+				childSessionFile: join(dir, "no-such-dir", "c.jsonl"),
+			});
+			const text = (result.content[0] as { text: string }).text;
+			expect(result.details.reportFile).toBeUndefined();
+			expect(text).toContain("report: NOT WRITTEN");
+			expect(text).toMatch(/report: NOT WRITTEN .*no-such-dir/);
+			// A failed spill costs the pointer and never the answer.
+			expect(text).toContain("a whole report");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

@@ -176,9 +176,10 @@ export interface ChildRunInput {
 	/** The parent's `subagent` tool call id, which names the debug log file. */
 	callId?: string;
 	/**
-	 * The human's reporting rules for this child, already read from `subagent.reportPromptFile`
-	 * (`pi-subagent/report-prompt.ts`; `index.ts` reads it so a bad path is reported to the parent, not to the
-	 * child). It travels as the child's only context file — never as its system prompt, which stays ours.
+	 * The human's reporting rules for this child, already settled from `subagent.reportPromptTemplate`
+	 * (`pi-subagent/report-prompt.ts`; `index.ts` builds them from the config it just read, so the child is handed
+	 * text and never a config problem). It travels as the child's only context file — never as its system prompt,
+	 * which stays ours.
 	 */
 	reportPrompt?: ReportPrompt;
 	/** The only test seam in this file: replaces `createAgentSession`. */
@@ -194,8 +195,9 @@ export interface ChildRunInput {
  * Stub loader shaped exactly like `P/examples/sdk/12-full-control.ts`: no extensions, no skills.
  *
  * `contextFiles` is the one hole a human may put in that isolation, and for a single purpose: the project's own
- * reporting house style (`subagent.reportPromptFile`). Discovery stays off — nothing here is found by globbing,
- * and no skill list is offered to a child that cannot choose one.
+ * reporting house style (`subagent.reportPromptTemplate`). Discovery stays off — nothing here is found by globbing,
+ * and no skill list is offered to a child that cannot choose one. The one file is text from the config, so the
+ * isolation is still assertable: a child loads no extension, no skill, and no project file it was not handed.
  */
 export function makeNullLoader(systemPrompt: string, contextFiles: Array<{ path: string; content: string }> = []): ResourceLoader {
 	return {

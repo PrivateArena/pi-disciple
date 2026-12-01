@@ -75,6 +75,11 @@ export type { ProgressContext } from "./card/progress.ts";
  * re-typed into its `task` — parent output tokens, paid again per hand-off, for text the parent already has.
  * The head stays inline either way, because the parent still has to read the conclusion to decide anything: the
  * file is for the child that comes after, not a reason for the parent to go and fetch.
+ *
+ * What that file holds is the whole report, byte for byte — the cap above trims the *parent's* copy and never the
+ * artifact, because a child handed the path cannot tell a faithful report from a cut one, and will build on it. So
+ * a failure of the write is said out loud: a parent that believes a complete report is on disk, with no `report:`
+ * line to tell it otherwise, has been handed a rumour instead of a path.
  */
 export function composeResult(
 	result: ChildResult,
@@ -90,7 +95,8 @@ export function composeResult(
 	const note = reportNote(result.reportSource, body !== "", result.reportReason);
 	const sessionFile = result.childSessionFile ?? extra.childSessionFile;
 	const childSessionId = result.childSessionId ?? extra.childSessionId;
-	const spillFile = writeReport(sessionFile, report, { role, exit: result.exit, source: result.reportSource, task: extra.task, atMs: Date.now() });
+	const spill = writeReport(sessionFile, report, { role, exit: result.exit, source: result.reportSource, task: extra.task, atMs: Date.now() });
+	const spillFile = spill.file;
 	const status = result.exit === "done" ? "DONE" : `INCOMPLETE (${result.exit})`;
 	// A run a human ended is the one result whose explanation outranks its own header: the sentence comes from
 	// the client that stopped it, verbatim, and a bare `INCOMPLETE (aborted)` is what invites a retry of the
@@ -106,7 +112,7 @@ export function composeResult(
 		(extra.model ? `\nmodel: ${extra.model}` : "") +
 		(extra.thinking ? `\nthinking: ${extra.thinking}` : "") +
 		(ceilingNote ? `\n${ceilingNote}` : "") +
-		(spillFile ? `\nreport: ${spillFile}` : "") +
+		(spillFile ? `\nreport: ${spillFile}` : spill.error ? `\nreport: NOT WRITTEN — the complete report exists only in this message (${spill.error})` : "") +
 		(sessionFile ? `\ntranscript: ${sessionFile}` : "") +
 		(result.turnLogFile ? `\nrun log: ${result.turnLogFile}` : "") +
 		(result.error ? `\nerror: ${result.error}` : "");

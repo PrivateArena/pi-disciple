@@ -78,6 +78,24 @@ export interface LoadedLimits {
 const KEYS: readonly (keyof SubagentLimits)[] = ["maxTurns", "timeoutMinutes", "maxResultBytes", "keepTranscripts"];
 
 /**
+ * `subagent.reportPromptTemplate` in either spelling — one string, or a list of them — as the one shape the rest of
+ * this extension reads: a list of lines, so the config file can hold whichever is easier to read. Interior blank
+ * lines survive as paragraph breaks. `undefined` is the caller's error to report. Mirror of
+ * `pi-gate/config-contract/subagent-section.ts::reportPromptLines`.
+ */
+function reportPromptLines(value: unknown): string[] | undefined {
+	const items = Array.isArray(value) ? value : [value];
+	const lines: string[] = [];
+	for (const item of items) {
+		if (typeof item !== "string") return undefined;
+		for (const line of item.split(/\r?\n/)) lines.push(line.trim());
+	}
+	while (lines.length && !lines[0]) lines.shift();
+	while (lines.length && !lines[lines.length - 1]) lines.pop();
+	return lines.length ? lines : undefined;
+}
+
+/**
  * Read the numeric limits, the `enabled` switch, the `model` pin, the default role, the delegation prompt
  * switch, the ceiling-extension switch, the `roles` table and the `tool` declaration; anything else in the
  * section is ignored. A malformed value contributes an error and leaves that field at its previous value, so a
@@ -193,12 +211,12 @@ export function loadSubagentLimits(cwd: string, trusted: boolean, agentDir: stri
 				loaded.origins.debugLogDir = file;
 			}
 		}
-		if (section.reportPromptFile !== undefined) {
-			const doc = section.reportPromptFile;
-			if (typeof doc !== "string" || !doc.trim()) loaded.errors.push(`${file}: subagent.reportPromptFile must be a non-empty path, ignored`);
+		if (section.reportPromptTemplate !== undefined) {
+			const lines = reportPromptLines(section.reportPromptTemplate);
+			if (!lines) loaded.errors.push(`${file}: subagent.reportPromptTemplate must be a non-empty string or a list of strings, ignored`);
 			else {
-				loaded.limits = { ...loaded.limits, reportPromptFile: doc.trim() };
-				loaded.origins.reportPromptFile = file;
+				loaded.limits = { ...loaded.limits, reportPromptTemplate: lines };
+				loaded.origins.reportPromptTemplate = file;
 			}
 		}
 		const delegationPrompt = readBoolean(section, "delegationPrompt", `${file}: subagent.delegationPrompt`, loaded.errors);

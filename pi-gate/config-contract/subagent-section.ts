@@ -287,13 +287,13 @@ export interface SubagentLimits {
 	/** Where those logs go. Absent means `<tmp>/pi-subagent`. */
 	debugLogDir?: string;
 	/**
-	 * A file whose text is handed to every child as its own reporting rules (`subagent.reportPromptFile`), read at
-	 * the start of each run from a path relative to the cwd (`pi-subagent/report-prompt.ts`). Absent means the two
-	 * rules the child's system prompt already carries, and the main agent's `task` text on top of them. What a good
-	 * report looks like is the project's house style, so this is the seam for it; the hand-off's *shape* is not
+	 * The human's own reporting rules, handed to every child as its project context (`subagent.reportPromptTemplate`):
+	 * one string or a list of them, settled to a list of lines here so the reader has one shape (`pi-subagent/report-prompt.ts`).
+	 * Absent means the two rules the child's system prompt already carries, and the main agent's `task` text on top of them.
+	 * What a good report looks like is the project's house style, so this is the seam for it; the hand-off's *shape* is not
 	 * house style and stays ours (`pi-subagent/transcript/report-spill.ts`).
 	 */
-	reportPromptFile?: string;
+	reportPromptTemplate?: string[];
 	/**
 	 * The rungs of the extension dialog (`subagent.extendOptions`), replacing the shipped ladder outright: what the
 	 * file says is what the dialog offers, one entry per rung, smallest-first. Absent means the shipped ladder
@@ -403,6 +403,25 @@ function normalizeRoleWord(input: string): SubagentRoleName | undefined {
 	return SUBAGENT_ROLE_WORDS.find((name) => name.replace(/[\s_-]+/g, "") === key);
 }
 
+/**
+ * `subagent.reportPromptTemplate` in either spelling — one string, or a list of them — as the one shape the rest of
+ * the code reads: a list of lines. A multi-line string and the array that spells the same lines are the same value,
+ * so the config file can hold whichever is easier to read, and interior blank lines survive as paragraph breaks.
+ * `undefined` is the caller's error to report: not text, or nothing but blanks. Mirrored in
+ * `pi-subagent/config-file.ts`, kept honest by `__tests__/config-parity.test.ts`.
+ */
+function reportPromptLines(value: unknown): string[] | undefined {
+	const items = Array.isArray(value) ? value : [value];
+	const lines: string[] = [];
+	for (const item of items) {
+		if (typeof item !== "string") return undefined;
+		for (const line of item.split(/\r?\n/)) lines.push(line.trim());
+	}
+	while (lines.length && !lines[0]) lines.shift();
+	while (lines.length && !lines[lines.length - 1]) lines.pop();
+	return lines.length ? lines : undefined;
+}
+
 /** Parse the `subagent` section of one config file. Never throws. */
 export function parseSubagentConfig(raw: unknown, where = "config"): ParsedSubagentConfig {
 	const errors: string[] = [];
@@ -452,9 +471,10 @@ export function parseSubagentConfig(raw: unknown, where = "config"): ParsedSubag
 		if (typeof raw.debugLogDir !== "string" || !raw.debugLogDir.trim()) errors.push(`${where}: subagent.debugLogDir must be a non-empty path, ignored`);
 		else limits.debugLogDir = raw.debugLogDir.trim();
 	}
-	if (raw.reportPromptFile !== undefined) {
-		if (typeof raw.reportPromptFile !== "string" || !raw.reportPromptFile.trim()) errors.push(`${where}: subagent.reportPromptFile must be a non-empty path, ignored`);
-		else limits.reportPromptFile = raw.reportPromptFile.trim();
+	if (raw.reportPromptTemplate !== undefined) {
+		const lines = reportPromptLines(raw.reportPromptTemplate);
+		if (!lines) errors.push(`${where}: subagent.reportPromptTemplate must be a non-empty string or a list of strings, ignored`);
+		else limits.reportPromptTemplate = lines;
 	}
 	const extendOptions = parseExtendOptions(raw.extendOptions, where, errors);
 	if (extendOptions) limits.extendOptions = extendOptions;

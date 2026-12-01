@@ -198,9 +198,9 @@ function limitsSection(input: ConfigViewInput): string[] {
 		],
 		["keepTranscripts", `${limits.keepTranscripts} per role dir`],
 		[
-			"reportPromptFile",
-			limits.reportPromptFile
-				? `${limits.reportPromptFile} — read before every run and handed to the child as its project context, so the project's reporting rules are its own`
+			"reportPromptTemplate",
+			limits.reportPromptTemplate
+				? `${limits.reportPromptTemplate.length} line(s), ${Buffer.byteLength(limits.reportPromptTemplate.join("\n"), "utf8")} bytes — handed to every child as its project context, and paid on every turn a child takes`
 				: "(none — a child reports by the two rules in its own system prompt)",
 		],
 		["model", limits.model ? `"${limits.model}"` : "(unset — inherit the session model)"],

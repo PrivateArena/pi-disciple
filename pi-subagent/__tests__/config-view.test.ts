@@ -90,6 +90,14 @@ describe("/subagentc config view", () => {
 		expect(view).toMatch(/timeoutMinutes\s+20 \(a ceiling[^·]*·\s+from built-in default/);
 	});
 
+	it("prices the reporting rules a child is given, in the unit the human pays in", () => {
+		const lines = ["Lead with the verdict.", "Cite a file:line."];
+		expect(buildConfigView(input())).toContain("(none — a child reports by the two rules in its own system prompt)");
+		const view = buildConfigView(input({ limits: { ...DEFAULT_LIMITS, reportPromptTemplate: lines } }));
+		expect(view).toMatch(new RegExp(`reportPromptTemplate\\s+${lines.length} line\\(s\\), ${Buffer.byteLength(lines.join("\n"))} bytes`));
+		expect(view).toContain("paid on every turn a child takes");
+	});
+
 	it("states the deadline model: ceiling, settle, and a report that is never cut", () => {
 		const view = buildConfigView(input());
 		expect(view).toContain("at the role's minutes the child is told to conclude; 60s later the ceiling fires");

@@ -388,14 +388,14 @@ describe("config for the new keys", () => {
 		expect(loaded.errors.join(" ")).toContain("defaultRole");
 	});
 
-	it("takes the report-rules file and trims the path it was given", () => {
-		const loaded = withLimits({ subagent: { reportPromptFile: "  .pi/subagent/report-style.md  " } })();
+	it("takes the report-rules template and names the file the rules came from", () => {
+		const loaded = withLimits({ subagent: { reportPromptTemplate: [" Lead with the verdict. ", ""] } })();
 		expect(loaded.errors).toEqual([]);
-		expect(loaded.limits.reportPromptFile).toBe(".pi/subagent/report-style.md");
-		expect(loaded.origins.reportPromptFile).toContain("config.json");
-		const bad = withLimits({ subagent: { reportPromptFile: 7 } })();
-		expect(bad.limits.reportPromptFile).toBeUndefined();
-		expect(bad.errors.join(" ")).toContain("subagent.reportPromptFile must be a non-empty path");
+		expect(loaded.limits.reportPromptTemplate).toEqual(["Lead with the verdict."]);
+		expect(loaded.origins.reportPromptTemplate).toContain("config.json");
+		const bad = withLimits({ subagent: { reportPromptTemplate: 7 } })();
+		expect(bad.limits.reportPromptTemplate).toBeUndefined();
+		expect(bad.errors.join(" ")).toContain("subagent.reportPromptTemplate must be a non-empty string or a list of strings");
 	});
 
 	it("takes a default role and the prompt's role list from subagent.roles", () => {

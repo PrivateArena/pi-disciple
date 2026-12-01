@@ -1,74 +1,44 @@
 /**
- * The human's own reporting rules for a child (`subagent.reportPromptFile`), and the only route by which a file
- * outside this extension reaches a child's context.
+ * The human's own reporting rules for a child (`subagent.reportPromptTemplate`), turned into the one context file a
+ * child is given.
  *
- * Why a file and not more of our prose: what a good report looks like is the project's business, not ours, and
- * it is already the case that a person who wants a child to answer differently writes it into the `task` of
- * every call — parent *output* tokens, paid again per delegation, squatting in the parent's context forever.
- * One path in the config moves the same text to child *input* tokens the parent never pays, and lets it be three
- * lines or three hundred without this code caring. So the split is: the shape of the hand-off is ours and
- * mechanical (`transcript/report-spill.ts`), the house style is theirs, and this module only reads it.
+ * Why config text and not a side file: what a good report looks like is the project's business, not ours, and it is
+ * already the case that a person who wants a child to answer differently writes it into the `task` of every call —
+ * parent *output* tokens, paid again per delegation, squatting in the parent's context forever. A few lines beside
+ * the keys that decide what else a child is moves the same text to child *input* tokens the parent never pays, and
+ * they are as live as a file ever was: `config-file.ts::loadSubagentLimits` runs on every call and busts its cache
+ * on the file's mtime, so an edit lands on the next child. The value may be one string or a list of them, which the
+ * config readers settle to lines (`pi-gate/config-contract/subagent-section.ts`), so this module only says what
+ * that text is worth and where it came from.
  *
  * It travels as the child's one *context file* (`child.ts::makeNullLoader`), not as a skill: the child's loader
- * answers `skills: []` on purpose — no extensions, no discovery — and force-injecting a skill body would pay its
- * whole length on every turn, which is the one thing progressive disclosure exists to avoid.
- *
- * Deliberately uncached, unlike the config file beside it: a style document is the kind of thing a person edits
- * between two runs and expects the next child to obey.
+ * answers `skills: []` on purpose — no extensions, no discovery. Note what that costs, because it is the one thing
+ * a person writing these rules can get wrong: pi renders a context file into the system prompt of *every* request
+ * the child makes, so the rules are paid once per child turn rather than once per run. They are a rules document and
+ * not a manual, and `/subagentc limits` prints their size.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
-
-/**
- * What a report-rules document is worth on the wire. Beyond it the file is doing something else (a whole
- * styleguide, a manual) and the child would rather spend its context on the code; the surplus is reported, not
- * silently kept.
- */
-export const REPORT_PROMPT_MAX_BYTES = 16_000;
+/** The config key these rules come from, which is also what a child is told they came from. */
+export const REPORT_PROMPT_KEY = "subagent.reportPromptTemplate";
 
 export interface ReportPrompt {
-	/** The resolved path, which is what the child is shown as the file's own name. */
+	/** Where the rules came from, in a spelling the child can quote back: `<config file>#subagent.reportPromptTemplate`. */
 	path: string;
 	content: string;
 }
 
-export interface ReportPromptRead {
-	prompt?: ReportPrompt;
-	/** A problem worth telling the human about; nothing here changes the run otherwise. */
-	error?: string;
-}
-
-/** `~` and cwd-relative spellings are what a person writes in a config file, so both are honoured. */
-export function resolveReportPromptPath(file: string, cwd: string): string {
-	const text = file.trim().replace(/^~(?=$|[/\\])/, () => homedir());
-	return isAbsolute(text) ? text : resolve(cwd, text);
+/** The provenance a child sees for its reporting rules — the config file that carries them, or the key alone. */
+function reportPromptPath(origin?: string): string {
+	return origin ? `${origin}#${REPORT_PROMPT_KEY}` : REPORT_PROMPT_KEY;
 }
 
 /**
- * Read `subagent.reportPromptFile`, or explain why it could not be read. Every failure is an error *string*:
- * a missing style document is not a reason to refuse a delegation, and an unreadable one is not a reason to
- * run a child without its rules either — both are worth a line in the parent's notices.
+ * The config's report-rules lines as a context file, or `undefined` when the key is absent or says nothing. No
+ * length is refused here: a person who pastes a manual into the config is making a decision they can see the price
+ * of in `/subagentc limits`, and the alternative — sending nothing quietly while they believe the child has rules —
+ * is the failure this module used to have.
  */
-export function readReportPrompt(file: string | undefined, cwd: string): ReportPromptRead {
-	const text = file?.trim();
-	if (!text) return {};
-	const path = resolveReportPromptPath(text, cwd);
-	if (!existsSync(path)) return { error: `subagent.reportPromptFile names no file: ${path}` };
-	// A directory would read as an error on some platforms and as nothing on others; name the mistake instead.
-	if (statSync(path).isDirectory()) return { error: `subagent.reportPromptFile is a directory, not a file: ${path}` };
-	let raw: string;
-	try {
-		raw = readFileSync(path, "utf8");
-	} catch (error) {
-		return { error: `subagent.reportPromptFile could not be read (${path}): ${(error as Error).message}` };
-	}
-	const content = raw.trim();
-	if (!content) return { error: `subagent.reportPromptFile is empty: ${path}` };
-	const bytes = Buffer.byteLength(content, "utf8");
-	if (bytes > REPORT_PROMPT_MAX_BYTES) {
-		return { error: `subagent.reportPromptFile is ${bytes} bytes and ${REPORT_PROMPT_MAX_BYTES} is the limit, so it is not sent: ${path}` };
-	}
-	return { prompt: { path, content } };
+export function buildReportPrompt(lines: string[] | undefined, origin?: string): ReportPrompt | undefined {
+	const content = (lines ?? []).join("\n").trim();
+	return content ? { path: reportPromptPath(origin), content } : undefined;
 }
