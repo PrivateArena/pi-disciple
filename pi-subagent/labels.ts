@@ -38,9 +38,9 @@ export function formatCeiling(report: CeilingReport | undefined): string {
 	const where = report.reason === "maxTurns" ? "the turn limit" : "the time budget";
 	switch (report.outcome) {
 		case "granted":
-			// Says so when the figures came from the session budget rather than from a question asked this run — the
-			// card must not imply the human was consulted about a run nobody asked them about.
-			return `budget extended by the user at ${where}: +${report.turns} turns / +${report.minutes} min${report.remembered ? " (this session's remembered budget)" : ""}`;
+			// Says so when the figures were also written into the session budget, because that choice is about the runs
+			// nobody has delegated yet — every grant here was a human answering this run's question.
+			return `budget extended by the user at ${where}: +${report.turns} turns / +${report.minutes} min${report.remembered ? " (and remembered: later runs are asked with it first)" : ""}`;
 		case "rejected":
 			return `extension declined by the user at ${where}`;
 		case "dismissed":

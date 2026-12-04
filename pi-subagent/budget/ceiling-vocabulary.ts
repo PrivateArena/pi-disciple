@@ -43,8 +43,8 @@ export interface CeilingAnswer {
 	outcome: CeilingOutcome;
 	grant?: CeilingGrant;
 	/**
-	 * The grant is this session's remembered budget (`budget/session-budget.ts`), not a one-run favour: a later run
-	 * applies the same figures without asking. Absent means the choice dies with this run.
+	 * The grant also went into the session's remembered budget (`budget/session-budget.ts`), which puts that rung at
+	 * the front of every later run's question. It never answers one: absent means the choice dies with this run.
 	 */
 	remembered?: boolean;
 }

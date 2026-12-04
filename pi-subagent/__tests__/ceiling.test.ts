@@ -4,8 +4,9 @@
  * The rules under test are the safety ones: only an explicit "Extend" extends, everything else enforces the
  * ceiling as if the feature did not exist, and the dialog's own timeout has to fit inside the window the hard
  * ceiling is held for — otherwise a question would outlive the run it was asked about. The session menu is the one
- * rule that outlives a run, so these tests also pin that it takes an explicit choice to set and is never applied
- * when it is no longer a rung the dialog could have offered.
+ * rule that outlives a run, so these tests also pin what it may and may not do: an explicit choice sets it, and a
+ * remembered rung only ever changes which answer a later question shows first — it never answers one, and it is
+ * never shown when it is no longer a rung the dialog could have offered.
  */
 
 import { describe, expect, it } from "vitest";
@@ -24,6 +25,7 @@ import {
 	createCeilingBroker,
 	extensionLabel,
 	EXTENSION_STEPS,
+	rememberedRungLabel,
 	resolveExtensionSteps,
 	sessionExtensionLabel,
 	type ExtensionStep,
@@ -212,12 +214,26 @@ describe("the session budget", () => {
 
 	it("lists the same rungs as session choices, Back first and Forget only while one is remembered", () => {
 		expect(ceilingLabels(EXTENSION_STEPS, "session")).toEqual([CEILING_RUN_MENU_LABEL, ...EXTENSION_STEPS.map(sessionExtensionLabel)]);
-		expect(ceilingLabels(EXTENSION_STEPS, "session", true)).toEqual([
+		expect(ceilingLabels(EXTENSION_STEPS, "session", { turns: 100, minutes: 25 })).toEqual([
 			CEILING_RUN_MENU_LABEL,
 			CEILING_SESSION_FORGET_LABEL,
 			...EXTENSION_STEPS.map(sessionExtensionLabel),
 		]);
-		expect(sessionExtensionLabel(EXTENSION_STEPS[0]!)).toBe("Extend by 20 turns / 5 min — every run this session");
+		expect(sessionExtensionLabel(EXTENSION_STEPS[0]!)).toBe("Extend by 20 turns / 5 min — remember it, and ask later runs with it first");
+		expect(rememberedRungLabel(EXTENSION_STEPS[0]!)).toBe("Extend by 20 turns / 5 min — remembered, this run only");
+	});
+
+	it("moves the remembered rung to the front of the run menu, behind Reject", () => {
+		// The convenience the store exists for: repeating an answer is one keystroke. The safety it must not cost:
+		// Reject is still what a stray Enter chooses, and the label says the rope is for this run only.
+		const labels = ceilingLabels(EXTENSION_STEPS, "run", { turns: 100, minutes: 25 });
+		expect(labels[0]).toBe(CEILING_REJECT_LABEL);
+		expect(labels[1]).toBe(rememberedRungLabel(EXTENSION_STEPS[3]!));
+		// The rung is marked where it now stands, not printed a second time further down the list.
+		expect(labels.filter((label) => label === extensionLabel(EXTENSION_STEPS[3]!))).toEqual([]);
+		expect(labels).toHaveLength(EXTENSION_STEPS.length + 2);
+		// A remembered rung the ladder does not offer stays off the menu entirely.
+		expect(ceilingLabels(EXTENSION_STEPS, "run", { turns: 500, minutes: 60 })).toEqual(ceilingLabels(EXTENSION_STEPS));
 	});
 
 	it("grants nothing on the way in: switching menus asks again, and back answers", async () => {
@@ -241,32 +257,48 @@ describe("the session budget", () => {
 		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 100, minutes: 25 }, remembered: true });
 		expect(session.get()).toEqual({ turns: 100, minutes: 25 });
 		expect(seen[0]![1].remembered).toBe(true);
-		expect(host.notices[0]?.[0]).toMatch(/extended by 100 turns \/ 25 min — now 130 turns, 45 min — remembered for this session/);
+		expect(host.notices[0]?.[0]).toMatch(/extended by 100 turns \/ 25 min — now 130 turns, 45 min — remembered: later runs are asked with this rung first/);
 	});
 
-	it("applies the remembered rung to the next run without asking", async () => {
+	it("asks the next run, and only its answer extends the next run", async () => {
+		// The rule the whole store is judged by: a remembered rung buys a shorter question, never an answer. A run
+		// is extended by the human answering *that* run, so a session of twenty children needs twenty answers — and
+		// the twentieth is one keystroke when it looks like the nineteenth.
 		const session = createSessionBudget();
-		session.set({ turns: 20, minutes: 5 });
-		const calls: unknown[] = [];
-		const host = io(undefined, calls);
-		const seen: [string, CeilingAnswer][] = [];
-		const broker = createCeilingBroker({ hasUI: true, ui: host, session, onOutcome: (reason, answer) => seen.push([reason, answer]) });
-		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 20, minutes: 5 }, remembered: true });
-		// The whole point: no dialog on the second delegation, and the human still told what is being spent.
-		expect(calls).toHaveLength(0);
-		expect(host.notices[0]?.[0]).toContain("by the remembered session budget");
+		session.set({ turns: 100, minutes: 25 });
+		const seen: unknown[] = [];
+		const host = queue([rememberedRungLabel(EXTENSION_STEPS[3]!)], seen);
+		const answers: [string, CeilingAnswer][] = [];
+		const broker = createCeilingBroker({ hasUI: true, ui: host, session, onOutcome: (reason, answer) => answers.push([reason, answer]) });
+		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 100, minutes: 25 } });
 		expect(seen).toHaveLength(1);
+		// An answer about this run only: the store already holds the rung, and re-picking it says nothing about the
+		// runs after this one — so the card must not claim the figures were remembered when nobody chose that.
+		expect(answers[0]![1].remembered).toBeUndefined();
+		expect(host.notices[0]?.[0]).toMatch(/extended by 100 turns \/ 25 min — now 130 turns, 45 min$/);
 	});
 
-	it("asks again when the config stopped offering the remembered rung, and forgetting clears it", async () => {
+	it("grants nothing when the remembered rung is refused, and keeps it for the next question", async () => {
+		const session = createSessionBudget();
+		session.set({ turns: 100, minutes: 25 });
+		const host = queue([CEILING_REJECT_LABEL]);
+		await expect(createCeilingBroker({ hasUI: true, ui: host, session })(ask())).resolves.toEqual({ outcome: "rejected" });
+		expect(session.get()).toEqual({ turns: 100, minutes: 25 });
+		expect(host.notices).toEqual([]);
+	});
+
+	it("never shows a remembered rung the config stopped offering, and forgetting clears it", async () => {
 		const session = createSessionBudget();
 		session.set({ turns: 500, minutes: 60 });
 		const seen: unknown[] = [];
-		const host = queue([CEILING_SESSION_FORGET_LABEL, CEILING_REJECT_LABEL], seen);
+		// Run menu, session menu (where the stale figure is admitted to), then the answer.
+		const host = queue([CEILING_SESSION_MENU_LABEL, CEILING_SESSION_FORGET_LABEL, CEILING_REJECT_LABEL], seen);
 		await expect(createCeilingBroker({ hasUI: true, ui: host, session })(ask())).resolves.toEqual({ outcome: "rejected" });
-		// It opens on the session menu, where the stale figure can be rewritten or forgotten.
-		expect((seen[0] as { labels: string[] }).labels[1]).toBe(CEILING_SESSION_FORGET_LABEL);
-		expect((seen[1] as { labels: string[] }).labels[0]).toBe(CEILING_REJECT_LABEL);
+		// The question opens on the run menu, and the stale rung is nowhere on it: a figure nobody can verify cannot
+		// be one keystroke from being spent.
+		expect((seen[0] as { labels: string[] }).labels[0]).toBe(CEILING_REJECT_LABEL);
+		expect((seen[0] as { labels: string[] }).labels).not.toContain(rememberedRungLabel({ turns: 500, minutes: 60 }));
+		expect((seen[1] as { labels: string[] }).labels[1]).toBe(CEILING_SESSION_FORGET_LABEL);
 		expect(session.get()).toBeUndefined();
 	});
 
@@ -279,6 +311,11 @@ describe("the session budget", () => {
 		});
 		expect(a.get()).toBeUndefined();
 		expect(ceilingPickFor(extensionLabel(EXTENSION_STEPS[0]!), EXTENSION_STEPS, "session").answer).toEqual({ outcome: "rejected" });
+		// The marked rung is only real while the session holds it: replaying last week's remembered label cannot.
+		expect(ceilingPickFor(rememberedRungLabel(EXTENSION_STEPS[0]!), EXTENSION_STEPS, "run").answer).toEqual({ outcome: "rejected" });
+		expect(ceilingPickFor(rememberedRungLabel(EXTENSION_STEPS[1]!), EXTENSION_STEPS, "run", { turns: 20, minutes: 5 }).answer).toEqual({
+			outcome: "rejected",
+		});
 	});
 
 	it("keeps Esc a dismissal on either menu", () => {
@@ -370,8 +407,9 @@ describe("createCeilingBroker", () => {
 		expect(calls).toHaveLength(0);
 	});
 
-	it("never applies a session budget it could not have asked about", async () => {
-		// No UI means no human who could have chosen it, and `no_ui` is the ceiling enforced (FM-11).
+	it("never answers a run the human cannot answer for", async () => {
+		// No UI means no human who could have picked the rung, and `no_ui` is the ceiling enforced (FM-11) — the
+		// remembered rung is an offer, and there is nobody here to be offered it.
 		const session = createSessionBudget();
 		session.set({ turns: 20, minutes: 5 });
 		await expect(createCeilingBroker({ hasUI: false, ui: io(undefined), session })(ask())).resolves.toEqual({ outcome: "no_ui" });

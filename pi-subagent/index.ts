@@ -298,7 +298,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 			// A spent budget is a question before it is a verdict: one dialog per run, and only an explicit "Extend"
 			// answer raises it. Switched off, or with no UI, nothing is asked and the ceiling lands exactly as it did
 			// before this existed. The rungs are the config's (`subagent.extendOptions`), settled once per call, and a
-			// rung the human chose "every run this session" is applied by the broker without asking again.
+			// rung the human chose from the session menu only moves to the front of the next run's question.
 			const onCeiling = limits.askToExtend
 				? createCeilingBroker({
 						hasUI: ctx.hasUI,
@@ -433,24 +433,25 @@ export default function piSubagent(pi: ExtensionAPI) {
 				return;
 			}
 			// The one ceiling answer that is not in the config file. `ceiling.ts` can set it from its session menu, so
-			// this is where a human sees it without being asked, and the only way back to being asked each run.
+			// this is where a human sees what the next question will lead with, and the only way to stop it leading.
 			if (section === "budget") {
 				const session = currentSessionBudget();
 				const remembered = session.get();
 				if (!remembered) {
-					ctx.ui.notify(`[subagent] no session budget — every spent budget asks; the dialog's "${CEILING_SESSION_MENU_LABEL}" choice remembers one`, "info");
+					ctx.ui.notify(`[subagent] no session budget — every spent budget asks with the plain ladder; the dialog's "${CEILING_SESSION_MENU_LABEL}" choice remembers one`, "info");
 					return;
 				}
 				const ladder = offeredSteps(resolveExtensionSteps(loaded.limits.extendOptions, loaded.limits.disableExtendTurns));
 				const offLadder = !ladder.some((step) => step.turns === remembered.turns && step.minutes === remembered.minutes);
 				const picked = await ctx.ui.select(
 					`pi-subagent session budget: +${remembered.turns} turns / +${remembered.minutes} min\n`
-						+ `every later run extends by that much without asking${offLadder ? "\n  (no longer a rung of subagent.extendOptions, so the next spent budget asks)" : ""}`,
-					["Forget it — ask again each run", "Keep it"],
+						+ `the next spent budget offers that rung first — nothing extends until it is picked`
+						+ (offLadder ? "\n  (no longer a rung of subagent.extendOptions, so the next spent budget cannot show it)" : ""),
+					["Forget it — offer no rung first", "Keep it"],
 				);
 				if (picked?.startsWith("Forget")) {
 					session.clear();
-					ctx.ui.notify("[subagent] session budget forgotten — the ceiling dialog asks again", "info");
+					ctx.ui.notify("[subagent] session budget forgotten — the ceiling dialog offers the plain ladder", "info");
 				}
 				return;
 			}

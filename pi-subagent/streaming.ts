@@ -99,8 +99,16 @@ export interface StreamTracker {
 /** Characters per output token, the same starting ratio a frontend calibrates from. Never the answer, always a scale. */
 export const CHARS_PER_TOKEN = 4;
 
-/** How much of the streaming text a progress event may carry. The transcript holds the whole of it. */
-export const STREAM_PREVIEW_CHARS = 400;
+/**
+ * How much of the streaming text a progress event may carry.
+ *
+ * The number has to be worth *reading*, not just worth sampling: a frontend renders this tail as a window of
+ * the lines the model is writing now, and a window has to survive the gap between two samples. At
+ * {@link LIVE_PROGRESS_TICK_MS} a fast model advances 200-300 characters per event, so a budget of a few
+ * hundred leaves the reader a ticker with nothing above the newest line. The transcript holds the whole run;
+ * this holds a page of it. (`LIVE_PROGRESS_TICK_MS` in `child.ts` is that gap.)
+ */
+export const STREAM_PREVIEW_CHARS = 1_200;
 
 /** How much is kept before clipping, so a clip is a `slice` and not a rebuild of every delta. */
 const TAIL_BUFFER_CHARS = STREAM_PREVIEW_CHARS * 3;
@@ -150,6 +158,11 @@ function toolNameAt(message: StreamMessage | undefined, index: number | undefine
 /**
  * Keep the END of a tail: the newest characters are the interesting ones, and an ellipsis belongs at the front.
  * A budget too small to hold both cannot hold an ellipsis, so it holds the last characters it can fit.
+ *
+ * The cut is by characters and never moves to a line boundary. A frontend windows this text into rows, and the
+ * first row of a stream tail genuinely *is* a fragment of a line still being written — dropping it to make the
+ * window tidy would throw away characters the reader has otherwise no way to see, and the ellipsis already says
+ * where the sentence started.
  */
 export function clipTail(text: string, maxChars: number): string {
 	if (text.length <= maxChars) return text;

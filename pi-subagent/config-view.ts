@@ -316,13 +316,14 @@ function runtimeSection(input: ConfigViewInput): string[] {
 
 /**
  * The session's remembered budget, printed beside the dialog that offers it (in every section that shows the
- * dialog's settings, so no view can state the rule while omitting the exception): it is the one ceiling answer
- * that is in no config file, so without this line the only way to notice one is to be quietly extended.
+ * dialog's settings, so no view can state the rule while omitting the exception): it is the one ceiling answer that
+ * is in no config file, so without this line the only way to notice one is to be shown a rung you do not remember
+ * choosing.
  */
 function sessionBudgetLine(budget: CeilingGrant | undefined): string {
 	return !budget
 		? "session budget: none — every spent budget is asked about (/subagentc budget)"
-		: `session budget: +${budget.turns}t/+${budget.minutes}m — later runs extend without asking; /subagentc budget forgets it`;
+		: `session budget: +${budget.turns}t/+${budget.minutes}m — offered first when a later run asks, never applied; /subagentc budget forgets it`;
 }
 
 function statusSection(input: ConfigViewInput): string[] {

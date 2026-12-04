@@ -165,6 +165,32 @@ describe("clipTail", () => {
 		expect(clipTail("hello world", 1)).toBe("d");
 		expect(clipTail("hello world", 0)).toBe("");
 	});
+
+	it("keeps the head fragment rather than dropping it, because those characters are seen nowhere else", () => {
+		// The budget opens mid-sentence. Cutting to the next line would make a tidier window and lose the
+		// part of the sentence a frontend can still show a reader.
+		expect(clipTail("first thought\nsecond thought", 20)).toBe("…ught\nsecond thought");
+	});
+});
+
+describe("a tail a card can read", () => {
+	it("is a page of the response, not a ticker of one sample", () => {
+		// A frontend renders this tail as a window of rows that follows the newest one, so the budget has to
+		// hold more than one tick of a fast model (`LIVE_PROGRESS_TICK_MS` in child.ts) plus the lines a reader
+		// wants above it — otherwise the page shows nothing but characters they just watched arrive.
+		expect(STREAM_PREVIEW_CHARS).toBeGreaterThanOrEqual(4 * 300);
+		const live = createStreamTracker();
+		const message = partial(NOW);
+		live.begin(1, message);
+		const prose = "The build is green.\nThe two failing suites were flaky.\nNothing in the reducer changed.\n";
+		live.offer({ type: "text_delta", contentIndex: 0, delta: prose.repeat(12) + "x".repeat(300) }, message, NOW);
+		const tail = live.sample(NOW)!.tail!;
+		expect(tail.length).toBe(STREAM_PREVIEW_CHARS);
+		expect(tail.startsWith("…")).toBe(true);
+		expect(tail.endsWith("x".repeat(300))).toBe(true);
+		// Several whole lines above the newest one.
+		expect(tail.split("\n").length).toBeGreaterThan(3);
+	});
 });
 
 describe("the speed a card prints", () => {

@@ -264,9 +264,8 @@ export interface SubagentLimits {
 	 * The budgets are per-role guesses, and the common failure is a delegation that turns out bigger than the
 	 * role guessed: the dialog hands the run more turns and minutes, or ends it as it always was. Anything other
 	 * than an explicit "Extend" choice — Esc, a dialog nobody answered, no UI — enforces the ceiling unchanged.
-	 * The dialog's session menu is the one answer that outlives the run: a rung chosen there is applied to every
-	 * later run without asking, by that same explicit choice (`pi-subagent/budget/session-budget.ts`), and it is
-	 * never written to a file.
+	 * The dialog's session menu writes the rung to `pi-subagent/budget/session-budget.ts`, which puts it at the front
+	 * of the next run's question; it never answers one, and it is never written to a file.
 	 */
 	askToExtend: boolean;
 	/**

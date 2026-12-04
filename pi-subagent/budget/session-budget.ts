@@ -1,19 +1,22 @@
 /**
- * session-budget.ts — the ceiling answer a human gives once and means for every later run: "extend by 200 turns /
- * 50 min, and keep doing it this session".
+ * session-budget.ts — the rung a human answered a ceiling question with, kept so the next run's question can put it
+ * first: "extend by 200 turns / 50 min — and ask me the same way next time".
  *
- * It exists because a delegation's size is not knowable from the role that guessed it. Without it the extension
- * question is asked again on the next call — the same question, with the same answer, to the same human, for as
- * long as they keep delegating. The permission gate solved the identical problem with session grants
- * (`pi-gate/grants.ts::createSessionGrants`) and this is the same trade: one explicit human choice, remembered in
- * process memory only, applied without asking, and gone when the session is.
+ * It exists because a delegation's size is not knowable from the role that guessed it, and a human sending twenty
+ * children at one job answers the same question twenty times. What it removes is the *retyping* of an answer, never
+ * the answering. The permission gate's session grants (`pi-gate/grants.ts::createSessionGrants`) do speak for later
+ * calls, because a permission already given covers the same act again; a budget is not that — the next child is a
+ * different run, of unknown size, whose own question is the only thing entitled to raise it. So this store changes
+ * what a dialog looks like, not what it takes to answer one.
  *
  * What it deliberately is not:
+ * - **Not an answer.** Nothing here extends a run: `../ceiling.ts` moves the remembered rung to the front of the
+ *   menu, marked as such, and waits. A rung nobody picked grants nothing (FM-11).
  * - **Not persisted.** Nothing here reaches a file, because a budget that survives a restart is a budget nobody
  *   agreed to in this session. `subagent.extendOptions` is the durable knob; this is the in-session one.
- * - **Not a ceiling removal.** It answers the question the clock already decided to ask, once per run at most —
- *   the clock's own one-offer rule (`budget/ceiling-clock.ts::offerSettled`) still bounds a single run.
- * - **Not a config layer.** It holds one rung, the last one a human chose, and applying it grants exactly that.
+ * - **Not a ceiling removal.** The clock's one-offer rule (`budget/ceiling-clock.ts::offerSettled`) still bounds a
+ *   single run, and a refused ceiling stays refused.
+ * - **Not a config layer.** It holds one rung, the last one a human chose, and offers exactly that.
  *
  * A leaf module: the types come from `ceiling-vocabulary.ts`; `../ceiling.ts` is the only writer (its session
  * menu, and the `forget` choice beside it), while `../index.ts` shows and clears it (`/subagentc budget`) and keeps
@@ -22,10 +25,10 @@
 
 import type { CeilingGrant } from "./ceiling-vocabulary.ts";
 
-/** The one rung this session was told to hand out at every spent budget, or `undefined` for "ask each run". */
+/** The one rung this session was told to offer again, or `undefined` for "ask each run with the plain ladder". */
 export interface SessionBudget {
-	/** What to grant without asking, or `undefined` when the question is still a question. A copy, so no caller can
-	 * write through into what the next run will read. */
+	/** What to put at the front of the next question, or `undefined` when the question has no old answer to show.
+	 * A copy, so no caller can write through into what the next run will be shown. */
 	get(): CeilingGrant | undefined;
 	/** Remember this rung, replacing whatever was remembered. */
 	set(grant: CeilingGrant): void;
