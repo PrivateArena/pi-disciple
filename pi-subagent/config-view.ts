@@ -310,20 +310,20 @@ function runtimeSection(input: ConfigViewInput): string[] {
 		`nested calls: ${NESTED_CALL_CEILING} per child (further calls are rejected) · forbidden in children: ${FORBIDDEN_CHILD_TOOLS.join(", ")}`,
 		`one child at a time: a second subagent call fails while one runs (globalThis guard, run.ts)`,
 		`delegation prompt: ${input.limits.delegationPrompt ? "on — a <delegation> system prompt section states when to hand work to a child (subagent.delegationPrompt)" : "off — subagent.delegationPrompt: false"}`,
-		`budget extension: ${input.limits.askToExtend ? `on — a spent budget asks the human once per run (${extensionLadder(input.limits)})` : "off — subagent.askToExtend: false"}`,
+		`budget extension: ${input.limits.askToExtend ? `on — a spent budget asks the human once per run (${extensionLadder(input.limits)}), or grants the session's remembered rung without asking` : "off — subagent.askToExtend: false"}`,
 	];
 }
 
 /**
- * The session's remembered budget, printed beside the dialog that offers it (in every section that shows the
+ * The session's remembered budget, printed beside the dialog that spends it (in every section that shows the
  * dialog's settings, so no view can state the rule while omitting the exception): it is the one ceiling answer that
- * is in no config file, so without this line the only way to notice one is to be shown a rung you do not remember
- * choosing.
+ * is in no config file, so without this line the only way to notice one is a run that got extended on the strength of
+ * a click you gave a while ago.
  */
 function sessionBudgetLine(budget: CeilingGrant | undefined): string {
 	return !budget
 		? "session budget: none — every spent budget is asked about (/subagentc budget)"
-		: `session budget: +${budget.turns}t/+${budget.minutes}m — offered first when a later run asks, never applied; /subagentc budget forgets it`;
+		: `session budget: +${budget.turns}t/+${budget.minutes}m — a later run that spends its budget is granted it without asking, once, on its own base; /subagentc budget forgets it`;
 }
 
 function statusSection(input: ConfigViewInput): string[] {

@@ -224,13 +224,13 @@ describe("the ceiling switch", () => {
 		expect(view).not.toContain("+130t/+60m");
 	});
 
-	it("says which rung a session budget is putting first on the next question", () => {
+	it("says which rung a session budget hands to later runs without asking", () => {
 		// It is the one ceiling answer that is in no config file, so the view has to name it or a human only ever
-		// discovers it by being shown an answer it does not remember choosing.
+		// discovers it by having a run extended on the strength of a click they gave a while ago.
 		const plain = buildConfigView(input({}));
 		expect(plain).toContain("session budget: none");
 		const view = buildConfigView(input({ sessionBudget: { turns: 200, minutes: 50 } }));
-		expect(view).toContain("session budget: +200t/+50m — offered first when a later run asks, never applied; /subagentc budget forgets it");
+		expect(view).toContain("session budget: +200t/+50m — a later run that spends its budget is granted it without asking, once, on its own base; /subagentc budget forgets it");
 		// It travels with the dialog's own settings, so `/subagentc limits` cannot state the rule and hide the exception.
 		expect(buildConfigView(input({ sessionBudget: { turns: 20, minutes: 5 } }), "limits")).toContain("session budget: +20t/+5m");
 	});

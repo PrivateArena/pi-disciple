@@ -970,6 +970,49 @@ describe("the ceiling offer (runChild.onCeiling)", () => {
 		expect(result.ceiling).toEqual({ reason: "maxTurns", outcome: "granted", turns: 2, minutes: 1 });
 	});
 
+	it("a standing session grant does not spend the run's question", async () => {
+		// The grant the human answered for an *earlier* run (`ceiling.ts`) is the one rope handed out with no dialog, so
+		// it must not be what ends this run's chance to ask for more: its base, then the standing rung, then one figure
+		// a human chose while looking at this run — and then the ceiling, with nobody asked a third time.
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const asks: CeilingAsk[] = [];
+		const controller = new AbortController();
+		const run = runChild({
+			...input({ signal: controller.signal }),
+			role: { ...ROLES.explore, maxTurns: 2 },
+			hardSlackMs: 60_000,
+			onCeiling: async (ask) => {
+				asks.push(ask);
+				return asks.length === 1
+					? { outcome: "granted", grant: { turns: 2, minutes: 1 }, autoApplied: true }
+					: { outcome: "rejected" };
+			},
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		// The role's 2 turns: answered out of the session store, no question asked, and the limit moves to 4.
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [] } });
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [] } });
+		await tick(20);
+		expect(asks).toHaveLength(1);
+		expect(spy.steers.join(" ")).toMatch(/extended this run by 2 turns and 1 minutes/);
+		expect(spy.steers.join(" ")).not.toMatch(/Summarise your findings now/);
+		// The second spent budget is a question, because the first was not this run's own answer.
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [] } });
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [] } });
+		await tick(20);
+		expect(asks).toHaveLength(2);
+		expect(spy.steers.join(" ")).toMatch(/reached its limit of 4 turns\. Summarise your findings now/);
+		// A third, and nobody is asked: the run's one question is spent.
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [] } });
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [] } });
+		await tick(20);
+		expect(asks).toHaveLength(2);
+		controller.abort();
+		const result = await run;
+		expect(result.ceiling).toEqual({ reason: "maxTurns", outcome: "rejected", turns: 0, minutes: 0 });
+	});
+
 	it("a refused offer is exactly the behaviour this run always had", async () => {
 		const spy: Spy = { disposed: false, aborted: false, steers: [] };
 		const run = runChild({

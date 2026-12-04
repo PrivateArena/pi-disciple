@@ -4,9 +4,9 @@
  * The rules under test are the safety ones: only an explicit "Extend" extends, everything else enforces the
  * ceiling as if the feature did not exist, and the dialog's own timeout has to fit inside the window the hard
  * ceiling is held for — otherwise a question would outlive the run it was asked about. The session menu is the one
- * rule that outlives a run, so these tests also pin what it may and may not do: an explicit choice sets it, and a
- * remembered rung only ever changes which answer a later question shows first — it never answers one, and it is
- * never shown when it is no longer a rung the dialog could have offered.
+ * rule that outlives a run, so these tests also pin what it may and may not do: an explicit choice sets it, a
+ * remembered rung is handed to a later run without asking but *once* and *on that run's own base*, it never spends
+ * the run's own question, and it is neither given nor shown when it is no longer a rung the dialog could offer.
  */
 
 import { describe, expect, it } from "vitest";
@@ -30,6 +30,8 @@ import {
 	sessionExtensionLabel,
 	type ExtensionStep,
 } from "../ceiling.ts";
+import { createCeilingClock, type CeilingClockHost } from "../budget/ceiling-clock.ts";
+import { ROLES, type Role } from "../roles.ts";
 import { createSessionBudget } from "../budget/session-budget.ts";
 import { CEILING_OFFER_HOLD_MS, type CeilingAnswer, type CeilingAsk } from "../child.ts";
 import { EXTEND_TURNS_CEILING, MAX_EXTEND_OPTIONS, ROLE_TIMEOUT_CEILING_MINUTES } from "../config-file.ts";
@@ -147,7 +149,7 @@ describe("the ladder a config writes (subagent.extendOptions)", () => {
 		const host = io("Extend by 200 turns / 120 min");
 		const broker = createCeilingBroker({ hasUI: true, ui: host, steps });
 		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 200, minutes: 120 } });
-		expect(host.notices[0]?.[0]).toMatch(/extended by 200 turns \/ 120 min — now 230 turns, 140 min/);
+		expect(host.notices[0]?.[0]).toMatch(/extended by 200 turns \/ 120 min — this run's ceiling: 30 → 230 turns, 20 → 140 min/);
 	});
 
 	it("refuses a label of some other ladder", async () => {
@@ -219,7 +221,7 @@ describe("the session budget", () => {
 			CEILING_SESSION_FORGET_LABEL,
 			...EXTENSION_STEPS.map(sessionExtensionLabel),
 		]);
-		expect(sessionExtensionLabel(EXTENSION_STEPS[0]!)).toBe("Extend by 20 turns / 5 min — remember it, and ask later runs with it first");
+		expect(sessionExtensionLabel(EXTENSION_STEPS[0]!)).toBe("Extend by 20 turns / 5 min — remember it, and give later runs this rope without asking");
 		expect(rememberedRungLabel(EXTENSION_STEPS[0]!)).toBe("Extend by 20 turns / 5 min — remembered, this run only");
 	});
 
@@ -257,34 +259,106 @@ describe("the session budget", () => {
 		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 100, minutes: 25 }, remembered: true });
 		expect(session.get()).toEqual({ turns: 100, minutes: 25 });
 		expect(seen[0]![1].remembered).toBe(true);
-		expect(host.notices[0]?.[0]).toMatch(/extended by 100 turns \/ 25 min — now 130 turns, 45 min — remembered: later runs are asked with this rung first/);
+		expect(host.notices[0]?.[0]).toMatch(/extended by 100 turns \/ 25 min — this run's ceiling: 30 → 130 turns, 20 → 45 min — remembered: later runs get this rope without asking/);
 	});
 
-	it("asks the next run, and only its answer extends the next run", async () => {
-		// The rule the whole store is judged by: a remembered rung buys a shorter question, never an answer. A run
-		// is extended by the human answering *that* run, so a session of twenty children needs twenty answers — and
-		// the twentieth is one keystroke when it looks like the nineteenth.
+	it("answers for the next run instead of asking it", async () => {
+		// The rule the whole store is judged by, and the reason the second menu exists: a human sending twenty
+		// children at one job answers one question. The figures are the rung added to *this* run's own base, which is
+		// what the notice prints, because a bare total is the figure that reads like an accumulated one.
 		const session = createSessionBudget();
 		session.set({ turns: 100, minutes: 25 });
 		const seen: unknown[] = [];
-		const host = queue([rememberedRungLabel(EXTENSION_STEPS[3]!)], seen);
+		const host = io(undefined, seen);
 		const answers: [string, CeilingAnswer][] = [];
 		const broker = createCeilingBroker({ hasUI: true, ui: host, session, onOutcome: (reason, answer) => answers.push([reason, answer]) });
-		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 100, minutes: 25 } });
-		expect(seen).toHaveLength(1);
-		// An answer about this run only: the store already holds the rung, and re-picking it says nothing about the
-		// runs after this one — so the card must not claim the figures were remembered when nobody chose that.
+		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 100, minutes: 25 }, autoApplied: true });
+		// No dialog, and the human still told what was spent on a run they are not looking at.
+		expect(seen).toHaveLength(0);
+		expect(answers).toHaveLength(1);
+		// Not `remembered`: the store was written by the earlier click, not by this run, and the card must not imply
+		// somebody chose these figures now.
 		expect(answers[0]![1].remembered).toBeUndefined();
-		expect(host.notices[0]?.[0]).toMatch(/extended by 100 turns \/ 25 min — now 130 turns, 45 min$/);
+		expect(host.notices[0]?.[0]).toMatch(/extended by 100 turns \/ 25 min by the remembered session budget, without asking — this run's ceiling: 30 → 130 turns, 20 → 45 min/);
 	});
 
-	it("grants nothing when the remembered rung is refused, and keeps it for the next question", async () => {
+	it("hands the remembered rung out once per run, on that run's own base", async () => {
+		// The accumulation this feature was accused of cannot happen through this store: it keeps the pair the human
+		// chose, never a total, so every run is asked the same question and gets the same rope on its own figures.
 		const session = createSessionBudget();
 		session.set({ turns: 100, minutes: 25 });
-		const host = queue([CEILING_REJECT_LABEL]);
-		await expect(createCeilingBroker({ hasUI: true, ui: host, session })(ask())).resolves.toEqual({ outcome: "rejected" });
+		for (const base of [30, 40, 40]) {
+			const host = io(undefined);
+			// One broker per run, exactly as `index.ts` builds it.
+			const broker = createCeilingBroker({ hasUI: true, ui: host, session });
+			await expect(broker(ask({ maxTurns: base }))).resolves.toMatchObject({ grant: { turns: 100, minutes: 25 } });
+			expect(host.notices[0]?.[0]).toContain(`this run's ceiling: ${base} → ${base + 100} turns`);
+		}
+	});
+
+	it("is spent on the real clock: every child gets base + rung, and none gets the previous one's ceiling", async () => {
+		// The broker and the budget machine in one test, because the figure a human read as an accumulated one (a
+		// 40-turn role printing 940) belongs to the clock, and the clock is where a session-wide answer could
+		// silently become a session-wide *starting point*. It cannot: every run re-reads its own role's figures.
+		const session = createSessionBudget();
+		session.set({ turns: 200, minutes: 90 });
+		const steps = resolveExtensionSteps([{ turns: 200, minutes: 90 }]);
+		const notices: string[] = [];
+		const ui = { select: async () => CEILING_REJECT_LABEL, notify: (text: string) => void notices.push(text) };
+		const role: Role = { ...ROLES.explore, maxTurns: 40, timeoutMinutes: 30 };
+		/** One delegation: its own clock and its own broker, which is how `child.ts` and `index.ts` build them. */
+		const delegate = () =>
+			createCeilingClock({
+				role,
+				task: "survey the gate",
+				signal: new AbortController().signal,
+				counters: () => ({ turns: 41, toolCalls: 0, lastTool: undefined, elapsedMs: 60_000 }),
+				isWritingReport: () => false,
+				isExecutingTool: () => false,
+				steerToConclude: () => undefined,
+				steer: () => undefined,
+				recordExit: () => undefined,
+				recordCeiling: () => undefined,
+				emit: () => undefined,
+				onCeiling: createCeilingBroker({ hasUI: true, ui, steps, session }),
+			} satisfies CeilingClockHost);
+		const ceilings: number[] = [];
+		for (const run of [1, 2]) {
+			const clock = delegate();
+			// A child never starts from what its sibling was extended to.
+			expect(clock.maxTurns()).toBe(40);
+			await clock.reach("maxTurns");
+			expect(clock.maxTurns()).toBe(240);
+			ceilings.push(clock.maxTurns());
+			clock.teardown();
+			expect(notices).toHaveLength(run);
+		}
+		expect(ceilings).toEqual([240, 240]);
+		// Neither run was asked, and both were told, in the `from → to` form, which base their rung was spent on.
+		expect(notices.every((text) => text.includes("this run's ceiling: 40 → 240 turns, 30 → 120 min"))).toBe(true);
+	});
+
+	it("spends the remembered rung once, then asks: its grant is not the run's answer", async () => {
+		// A run that outlives a rope it never earned is the run that most needs a human in the loop, so the standing
+		// grant must not be what spends the run's one question — and the answer to that question is still a click.
+		const session = createSessionBudget();
+		session.set({ turns: 100, minutes: 25 });
+		const seen: unknown[] = [];
+		const host = queue([CEILING_REJECT_LABEL], seen);
+		const broker = createCeilingBroker({ hasUI: true, ui: host, session });
+		await expect(broker(ask())).resolves.toMatchObject({ outcome: "granted", autoApplied: true });
+		// The same run, its second spent budget: now it is a question, and the rung at the front of the ladder is
+		// marked as this run's only — the free one is already gone.
+		await expect(broker(ask({ turns: 130, maxTurns: 130 }))).resolves.toEqual({ outcome: "rejected" });
+		expect(seen).toHaveLength(1);
+		expect((seen[0] as { labels: string[] }).labels[1]).toBe(rememberedRungLabel(EXTENSION_STEPS[3]!));
+		// Refusing this run does not take the standing answer away from the runs after it.
 		expect(session.get()).toEqual({ turns: 100, minutes: 25 });
-		expect(host.notices).toEqual([]);
+		// And the rung is not handed out again by a later call of the same broker: the bound is the broker's own,
+		// not borrowed from the clock's one-question rule (which is what stops it being asked a third time).
+		await expect(broker(ask({ turns: 130, maxTurns: 130 }))).resolves.toEqual({ outcome: "rejected" });
+		expect(seen).toHaveLength(2);
+		expect((seen[1] as { labels: string[] }).labels[0]).toBe(CEILING_REJECT_LABEL);
 	});
 
 	it("never shows a remembered rung the config stopped offering, and forgetting clears it", async () => {
@@ -421,7 +495,7 @@ describe("createCeilingBroker", () => {
 		const broker = createCeilingBroker({ hasUI: true, ui: host, onOutcome: (reason, answer) => seen.push([reason, answer]) });
 		await expect(broker(ask())).resolves.toEqual({ outcome: "granted", grant: { turns: 40, minutes: 10 } });
 		expect(seen).toEqual([["maxTurns", { outcome: "granted", grant: { turns: 40, minutes: 10 } }]]);
-		expect(host.notices[0]?.[0]).toMatch(/extended by 40 turns \/ 10 min — now 70 turns, 30 min/);
+		expect(host.notices[0]?.[0]).toMatch(/extended by 40 turns \/ 10 min — this run's ceiling: 30 → 70 turns, 20 → 30 min/);
 	});
 
 	it("enforces on reject, dismissal and no UI alike, and notifies on none of them", async () => {

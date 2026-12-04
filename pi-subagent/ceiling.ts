@@ -9,9 +9,10 @@
  * The rules are the gate's rules, because the risk is the same one:
  * - Only an explicit "Extend" choice extends. Esc, a dismissed or timed-out dialog, or no UI at all enforces the
  *   ceiling unchanged — a dialog nobody answered grants nothing (FM-11).
- * - One offer per run, whatever it answered (`budget/ceiling-clock.ts` owns that rule). The extension is a favour, not a
- *   contract; a second dialog would be the same question the human has already answered, and a run that needs
- *   more than one is a run that was delegated the wrong size.
+ * - One question per run, whatever it answered (`budget/ceiling-clock.ts` owns that rule). The extension is a favour,
+ *   not a contract; a second dialog would be the same question the human has already answered, and a run that needs
+ *   more than one is a run that was delegated the wrong size. A grant the human did not answer for — the standing
+ *   session rung — is deliberately not that question, and leaves it unspent.
  * - The title stays short enough that the options are on screen (`ceilingTitle`). A delegation prompt is a
  *   paragraph; a dialog that scrolls its own buttons off the screen asks nothing — it just blocks the run.
  *
@@ -21,17 +22,22 @@
  * `child.ts::CEILING_OFFER_HOLD_MS`, the window the hard ceiling is held for; a test asserts the relation.
  *
  * Two menus, one question, and one question per run. The run menu grants a rung for this run only. The session menu
- * (`CEILING_SESSION_MENU_LABEL`) additionally writes the rung into `budget/session-budget.ts`, which buys the next
- * run *the same question, with that rung moved to the front of it* — never an answer given on the human's behalf.
- * The rule this file keeps is that a run is extended only by a reply to the question that run asked: a budget
- * remembered three delegations ago is not a reply to this one. What the store removes is the retyping of an answer
- * already given, not the answering. Only a rung the dialog could still have shown is offered that way.
+ * (`CEILING_SESSION_MENU_LABEL`) additionally writes the rung into `budget/session-budget.ts`, which is the answer a
+ * later run is given *without being asked* — that is the whole point of the second menu, because a human delegating
+ * twenty children at one job should answer one question, not twenty.
  *
- * That reverses the first design, where a remembered rung was applied to every later run without asking, and the
- * reason is arithmetic rather than taste: a rung may be twenty times the role's guess (`subagent.extendOptions`
- * reaches `EXTEND_TURNS_CEILING` turns), so one click on a 900-turn rung turned a 40-turn ceiling into a 940-turn
- * one for every remaining child of the session — 41 such grants in one session's transcripts, on runs nobody was
- * asked about. Asking, with the old answer one keystroke away, keeps the convenience and gives back the control.
+ * So the remembered rung is an answer given in advance, and it is bounded like one (see `budget/session-budget.ts`
+ * for the store's own statement of the same three rules):
+ * - **Once per run.** A broker hands it out at the first spent budget and never a second time in the same run.
+ * - **On that run's own base.** The store keeps a rung, never a total; `budget/ceiling-clock.ts` starts each run at
+ *   its role's figures, so every 40-turn child becomes 240 and none becomes 440. What one run was extended to is
+ *   inherited by nobody — the arithmetic that made a 900-turn rung look like a permanent 940-turn ceiling.
+ * - **Never past a question.** It is handed out only while this dialog could still have offered it, never where no
+ *   human could have chosen it (`no_ui`), and it does not spend the run's own question: a run that outlives a
+ *   standing grant is asked like any other, with that rung at the front of the ladder and marked as this run's only.
+ *
+ * Which is the shape the first version of this feature wanted and the first fix threw away with it: asking every
+ * run did keep the control, and cost the convenience that made the session menu worth having.
  *
  * The rungs are the human's to write: `subagent.extendOptions` **replaces** the shipped ladder outright, and
  * `subagent.disableExtendTurns` drops rungs from whatever list results (`resolveExtensionSteps`). What is not
@@ -115,8 +121,8 @@ export const CEILING_SESSION_MENU_LABEL = "Session budget — remember this rung
 /** Session menu: switch back to rungs answered for this run only. */
 export const CEILING_RUN_MENU_LABEL = "◂ Back to per-run choices";
 
-/** Session menu, only while something is remembered: stop offering that rung first on later runs. */
-export const CEILING_SESSION_FORGET_LABEL = "Forget the remembered session budget — offer no rung first to ask";
+/** Session menu, only while something is remembered: stop handing that rung out to later runs without asking. */
+export const CEILING_SESSION_FORGET_LABEL = "Forget the remembered session budget — ask each run instead";
 
 /** How long the question waits before it counts as unanswered. Never an extension (FM-11). */
 export const CEILING_DIALOG_TIMEOUT_MS = 5 * 60_000;
@@ -125,16 +131,17 @@ export function extensionLabel(step: ExtensionStep): string {
 	return `Extend by ${step.turns} turns / ${step.minutes} min`;
 }
 
-/** The same rung with what makes it a session choice: later runs are asked with it at the front of the menu. */
+/** The same rung with what makes it a session choice: later runs are granted it without being asked. */
 export function sessionExtensionLabel(step: ExtensionStep): string {
-	return `${extensionLabel(step)} — remember it, and ask later runs with it first`;
+	return `${extensionLabel(step)} — remember it, and give later runs this rope without asking`;
 }
 
 /**
- * The rung a session remembers, on the run menu of a later run: the figures the human answered with last time, in
- * the same words, with the one thing that changed said out loud — it buys rope for *this* run and nothing else.
- * Marking the existing label instead of adding a duplicate keeps one rung at one index, so {@link ceilingPickFor}
- * has exactly one answer to read back.
+ * The rung a session remembers, when a run has to be asked anyway — because it outlived the standing grant, or
+ * because the human refused one. The figures the human answered with last time, in the same words, with the one
+ * thing that changed said out loud: it buys rope for *this* run and nothing else, and the store has already given
+ * this run its free one. Marking the existing label instead of adding a duplicate keeps one rung at one index, so
+ * {@link ceilingPickFor} has exactly one answer to read back.
  */
 export function rememberedRungLabel(step: ExtensionStep): string {
 	return `${extensionLabel(step)} — remembered, this run only`;
@@ -146,9 +153,9 @@ function isSameRung(a: ExtensionStep | CeilingGrant, b: ExtensionStep | CeilingG
 
 /**
  * The rungs of the run menu, in the order it shows them: smallest-first, except that the session's remembered rung —
- * when this ladder still offers it — is moved to the front, so a human who wants what they wanted last time answers
- * with one keystroke instead of hunting for their old answer. `Reject` stays ahead of it in the menu itself: a stray
- * Enter must still end the run rather than pay for more of it.
+ * when this ladder still offers it — is moved to the front, so a human who is being asked after spending their old
+ * answer can repeat it with one keystroke instead of hunting for it. `Reject` stays ahead of it in the menu itself: a
+ * stray Enter must still end the run rather than pay for more of it.
  */
 function runMenuRungs(steps: readonly ExtensionStep[], remembered?: CeilingGrant): ExtensionStep[] {
 	const rungs = offeredSteps(steps);
@@ -160,7 +167,7 @@ function runMenuRungs(steps: readonly ExtensionStep[], remembered?: CeilingGrant
  * The options of one menu, index-aligned with what {@link ceilingPickFor} reads back for the same ladder.
  * `remembered` is the session's rung (`budget/session-budget.ts`): it moves to the front of the run menu and says so,
  * and it is what earns the session menu its "forget this" row. It never adds an option that grants anything by
- * itself, and it never replaces the question.
+ * itself — the standing rung is spent by {@link createCeilingBroker} before a menu is ever drawn, not by a label.
  */
 export function ceilingLabels(steps: readonly ExtensionStep[] = EXTENSION_STEPS, menu: CeilingMenu = "run", remembered?: CeilingGrant): string[] {
 	if (menu === "session") {
@@ -207,8 +214,8 @@ export function ceilingTitle(ask: CeilingAsk, menu: CeilingMenu = "run"): string
 		.join("  ·  ");
 	const note =
 		menu === "session"
-			? `session budget: a remembered rung is offered first on later runs, never applied — /subagentc budget forgets it`
-			: `one extension per run: "Reject" ends it now and the child reports what it has`;
+			? `session budget: a remembered rung is given to later runs without asking — /subagentc budget forgets it`
+			: `one question per run: "Reject" ends it now and the child reports what it has`;
 	return `pi-subagent: ${roleDisplayName(ask.role)} — ${ceilingFact(ask)}\n` + counters + `\n${note}`;
 }
 
@@ -283,9 +290,10 @@ export interface CeilingBrokerHost {
 	steps?: readonly ExtensionStep[];
 	/**
 	 * The session's remembered rung (`budget/session-budget.ts`). While it holds a rung this dialog could still
-	 * show, that rung is moved to the front of the run menu and marked — it is the human's old answer, one keystroke
-	 * away, and it grants nothing until someone picks it. The session menu is what writes it and `forget` is what
-	 * clears it. Absent means the rungs are offered in their own order, which is what a run without a UI gets too.
+	 * show, that rung is what a later run is granted without being asked — once, on that run's own base. The run menu
+	 * a asked run shows puts the same rung first, marked as this run's only. The session menu is what writes it and
+	 * `forget` is what clears it. Absent means the rungs are offered in their own order, which is what a run without
+	 * a UI gets too.
 	 */
 	session?: SessionBudget;
 	/** So the caller can put the answer on the live card before the run itself reports it. */
@@ -294,13 +302,33 @@ export interface CeilingBrokerHost {
 
 /**
  * What the run is now authorised to keep spending, said out loud in the words the tests and the human read.
- * A remembered rung is said too, because it is a decision about runs nobody has delegated yet.
+ * The ceiling is written as `from → to`, not as a bare total, because the total is the figure a reader misreads as
+ * an accumulated one: "now 940 turns" on a 40-turn role looks like nine grants, and is one rung on that run's own
+ * base (`budget/ceiling-clock.ts` adds a grant to the run's role figures and nothing else, ever).
  */
-function grantNotice(ask: CeilingAsk, grant: CeilingGrant, remembered: boolean): string {
+function grantNotice(ask: CeilingAsk, grant: CeilingGrant, kind: "run" | "remembered" | "standing"): string {
 	const figures = `extended by ${grant.turns} turns / ${grant.minutes} min`;
-	const now = `now ${ask.maxTurns + grant.turns} turns, ${ask.timeoutMinutes + grant.minutes} min`;
-	if (!remembered) return `[subagent] ${figures} — ${now}`;
-	return `[subagent] ${figures} — ${now} — remembered: later runs are asked with this rung first (/subagentc budget forgets it)`;
+	const now = `this run's ceiling: ${ask.maxTurns} → ${ask.maxTurns + grant.turns} turns, ${ask.timeoutMinutes} → ${ask.timeoutMinutes + grant.minutes} min`;
+	if (kind === "run") return `[subagent] ${figures} — ${now}`;
+	if (kind === "standing") {
+		return (
+			`[subagent] ${figures} by the remembered session budget, without asking — ${now}` +
+			` (one rung per run, on that run's own base; /subagentc budget forgets it)`
+		);
+	}
+	return `[subagent] ${figures} — ${now} — remembered: later runs get this rope without asking (/subagentc budget forgets it)`;
+}
+
+/**
+ * The rung this session is entitled to hand out to a run it was never asked about: what
+ * {@link SessionBudget} holds, and only while this dialog could still have offered it. A stale figure (a config
+ * edit that retired the rung) is neither granted nor shown on the run menu — it survives only on the session menu,
+ * where it can be forgotten.
+ */
+function standingRung(steps: readonly ExtensionStep[], session?: SessionBudget): CeilingGrant | undefined {
+	const remembered = session?.get();
+	if (!remembered) return undefined;
+	return offeredSteps(steps).some((step) => isSameRung(step, remembered)) ? remembered : undefined;
 }
 
 /**
@@ -308,6 +336,11 @@ function grantNotice(ask: CeilingAsk, grant: CeilingGrant, remembered: boolean):
  * a broker that cannot answer is a refusal, never a way to make a run unbounded.
  */
 export function createCeilingBroker(host: CeilingBrokerHost): CeilingAskHandler {
+	// Whether this broker has already spent the session's rung. One broker is built per run (`index.ts`, and the
+	// clock that asks through it belongs to that run), so this field *is* the run's bound on the standing answer:
+	// the remembered figures are handed out once per run, on that run's own base, and never stack into a second
+	// grant in the run or into the next run's ceiling.
+	let standingSpent = false;
 	return async (ask) => {
 		if (!host.hasUI) {
 			const answer = { outcome: "no_ui" } as const;
@@ -317,11 +350,21 @@ export function createCeilingBroker(host: CeilingBrokerHost): CeilingAskHandler 
 		// A ladder with no rungs is a config mistake the reader already reported (`settleLadder`); a dialog that
 		// can only refuse is the ceiling enforced, so the shipped rungs are what a broker asks about.
 		const steps = host.steps?.length ? host.steps : EXTENSION_STEPS;
+		// The human answered for this run already, from the session menu of an earlier one: spend that answer, say what
+		// it bought, and let the run keep going. This is the interaction the second menu exists to remove, and it is
+		// bounded by `standingSpent` above and by `budget/session-budget.ts`, which stores a rung and never a total.
+		const standing = standingRung(steps, host.session);
+		if (standing && !standingSpent) {
+			standingSpent = true;
+			const answer: CeilingAnswer = { outcome: "granted", grant: standing, autoApplied: true };
+			host.ui.notify(grantNotice(ask, standing, "standing"), "info");
+			host.onOutcome?.(ask.reason, answer);
+			return answer;
+		}
 		const timeout = host.timeoutMs === undefined ? CEILING_DIALOG_TIMEOUT_MS : host.timeoutMs > 0 ? host.timeoutMs : undefined;
-		// What this session remembers. It decides which rung the human sees *first*, and nothing else: every run is
-		// asked, and only an answer to this run's question grants. A remembered rung the ladder no longer offers is
-		// never placed or read back (`runMenuRungs` cannot find it), but the session menu still admits to holding it,
-		// which is where a stale figure can be forgotten.
+		// What this session remembers, which is why this question is being asked at all: the standing rung was
+		// already spent on this run (or the store holds a figure the ladder no longer offers). Either way the human's
+		// old answer still goes to the front of the run menu, marked as this run's only.
 		let remembered = host.session?.get();
 		// Two menus, one question: the answer is whatever is not a switch, and switching menus costs a repaint, not a
 		// grant. It must not buy time either — the clock holds the hard ceiling for one dialog's wait
@@ -350,8 +393,8 @@ export function createCeilingBroker(host: CeilingBrokerHost): CeilingAskHandler 
 			}
 			if (pick.forget) {
 				host.session?.clear();
-				// Out of the store and off the menu: a rung the human just refused to be shown again must not be
-				// sitting at the front of the next question.
+				// Out of the store and off the menu: a rung the human just took back must not be handed to the next run
+				// without a question, which is exactly what it was remembered for until now.
 				remembered = undefined;
 			}
 			if (pick.remember && pick.answer?.grant) {
@@ -368,7 +411,7 @@ export function createCeilingBroker(host: CeilingBrokerHost): CeilingAskHandler 
 		// The run is still going while this dialog is open, so say out loud what the child is now authorised to
 		// keep spending. The child itself gets the same words as a steer (`child.ts::applyCeilingGrant`).
 		if (answer.outcome === "granted" && answer.grant) {
-			host.ui.notify(grantNotice(ask, answer.grant, answer.remembered === true), "info");
+			host.ui.notify(grantNotice(ask, answer.grant, answer.remembered === true ? "remembered" : "run"), "info");
 		}
 		host.onOutcome?.(ask.reason, answer);
 		return answer;

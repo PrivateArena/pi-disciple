@@ -43,10 +43,18 @@ export interface CeilingAnswer {
 	outcome: CeilingOutcome;
 	grant?: CeilingGrant;
 	/**
-	 * The grant also went into the session's remembered budget (`budget/session-budget.ts`), which puts that rung at
-	 * the front of every later run's question. It never answers one: absent means the choice dies with this run.
+	 * The human picked this rung from the session menu, so it also went into the session's remembered budget
+	 * (`budget/session-budget.ts`) and every later run that spends its budget is handed the same figures without a
+	 * question. Absent means the choice dies with this run.
 	 */
 	remembered?: boolean;
+	/**
+	 * The broker handed out the session's remembered rung instead of asking: this run never got a dialog, because
+	 * the human answered for it already (`ceiling.ts::createCeilingBroker`). It is the one grant that speaks for a
+	 * run the human is not looking at, so it is bounded — once per run, on that run's own base, and it leaves the
+	 * run's own question unspent. Absent means somebody answered this run's question.
+	 */
+	autoApplied?: boolean;
 }
 
 /** What the run did with its single offer, carried out to the card and the model-facing header. */
@@ -56,13 +64,16 @@ export interface CeilingReport {
 	/** Turns and minutes added by the grant; `0`/`0` when the ceiling was enforced instead. */
 	turns: number;
 	minutes: number;
-	/** The grant came from the session budget, so it was not asked this run (see {@link CeilingAnswer.remembered}). */
+	/** The human picked this rung from the session menu, so it also governs later runs (`{@link CeilingAnswer.remembered}`). */
 	remembered?: boolean;
+	/** The grant came from the session budget, so this run was never asked (`{@link CeilingAnswer.autoApplied}`). */
+	autoApplied?: boolean;
 }
 
 /**
- * The one question a ceiling may ask: "more rope?". Called at most once per run, before the ceiling is
- * enforced; resolve `no_ui`/`dismissed` to have the ceiling enforced unchanged. See `pi-subagent/ceiling.ts`
+ * The one question a ceiling may ask: "more rope?". Asked at most once per run, before the ceiling is
+ * enforced (a run's second ceiling is enforced whatever the first answer was); resolve `no_ui`/`dismissed` to
+ * have the ceiling enforced unchanged. See `pi-subagent/ceiling.ts`
  * for who asks and how, and for the bound the answer must respect ({@link CEILING_OFFER_HOLD_MS}).
  */
 export type CeilingAskHandler = (ask: CeilingAsk) => Promise<CeilingAnswer>;

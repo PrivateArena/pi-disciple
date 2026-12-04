@@ -25,7 +25,6 @@ import type {
 	CeilingAnswer,
 	CeilingAsk,
 	CeilingAskHandler,
-	CeilingGrant,
 	CeilingReason,
 	CeilingReport,
 } from "./ceiling-vocabulary.ts";
@@ -64,7 +63,7 @@ export interface CeilingClock {
 	abortWait: Promise<"aborted">;
 	/** Arm both budgets. Called on the way into `session.prompt`, never again. */
 	arm(): void;
-	/** A budget ran out: ask once, then enforce what the answer did not extend. */
+	/** A budget ran out: ask, then enforce what the answer did not extend. */
 	reach(reason: CeilingReason): Promise<void>;
 	/** The run is over: no answer can change it, and nothing of the clock's may still be running. */
 	teardown(): void;
@@ -124,7 +123,8 @@ export function createCeilingClock(host: CeilingClockHost): CeilingClock {
 	// whatever the child is doing, so a delegation cannot become unbounded.
 	let reportWallAt = hardAt + reportGraceMs;
 	let grantedToolGrace = false;
-	/** The run gets one offer, whatever it answered: a second dialog would be the same question twice. */
+	/** The run gets one question, whatever it answered: a second dialog would be the same question twice. A grant
+	 * the session answered in advance (`ceiling.ts::standingRung`) is not that answer, and does not spend this. */
 	let offerSettled = false;
 	let offerPending: Promise<void> | undefined;
 	/** Until when the hard ceiling waits for an answer, bounded so no run can outlive its own dialog. */
@@ -193,12 +193,22 @@ export function createCeilingClock(host: CeilingClockHost): CeilingClock {
 		host.steerToConclude(`The ${host.role.name} role passed its ${budget.timeoutMinutes} minute budget`);
 	}
 
-	function applyCeilingGrant(reason: CeilingReason, grant: CeilingGrant, remembered = false): void {
+	function applyCeilingGrant(reason: CeilingReason, answer: CeilingAnswer): void {
+		const grant = answer.grant!;
 		budget.maxTurns += grant.turns;
 		budget.timeoutMinutes += grant.minutes;
-		// The key is absent, not `false`, for a per-run grant: a run without a session budget must report exactly
-		// the shape it reported before the session menu existed.
-		host.recordCeiling({ reason, outcome: "granted", turns: grant.turns, minutes: grant.minutes, ...(remembered ? { remembered } : {}) });
+		// Which kind of answer this was, kept distinct because they mean different things to whoever reads the card
+		// later: `remembered` is a figure the human chose for the runs after this one, `autoApplied` is a figure a
+		// human chose for an earlier run and this run was handed without being asked. A plain per-run grant reports
+		// neither, which is the shape this record had before the session menu existed.
+		host.recordCeiling({
+			reason,
+			outcome: "granted",
+			turns: grant.turns,
+			minutes: grant.minutes,
+			...(answer.remembered ? { remembered: true } : {}),
+			...(answer.autoApplied ? { autoApplied: true } : {}),
+		});
 		// The new clock starts at the answer, not at the budget that just expired: "+5 minutes" means five
 		// more from now, and the tool grace is a fresh run's privilege, not this one's leftover.
 		softAt = Date.now() + grant.minutes * 60_000;
@@ -239,7 +249,8 @@ export function createCeilingClock(host: CeilingClockHost): CeilingClock {
 		}
 	}
 
-	/** A budget ran out: ask once, then enforce what the answer did not extend. */
+	/** A budget ran out: ask once, then enforce what the answer did not extend. A standing session grant is not an
+	 * answer, so a run can still be asked after it was handed one (see `ceiling.ts`). */
 	function reachCeiling(reason: CeilingReason): Promise<void> {
 		if (offerPending) return offerPending;
 		if (offerSettled || !host.onCeiling) {
@@ -251,10 +262,14 @@ export function createCeilingClock(host: CeilingClockHost): CeilingClock {
 			done = resolve;
 		});
 		void askCeiling(reason).then((answer) => {
-			offerSettled = true;
+			// A standing session grant is not the run's answer to its question — the human was not in front of it —
+			// so it must not spend the run's one dialog. The next ceiling in this run asks; that broker hands out the
+			// remembered rung at most once per run, so the most a run can get is its base, the standing rung, and one
+			// figure a human chose while looking at this run.
+			if (!answer.autoApplied) offerSettled = true;
 			offerPending = undefined;
 			if (settled) return void done();
-			if (answer.outcome === "granted" && answer.grant) applyCeilingGrant(reason, answer.grant, answer.remembered === true);
+			if (answer.outcome === "granted" && answer.grant) applyCeilingGrant(reason, answer);
 			else {
 				host.recordCeiling({ reason, outcome: answer.outcome, turns: 0, minutes: 0 });
 				enforceCeiling(reason);

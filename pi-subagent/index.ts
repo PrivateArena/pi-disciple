@@ -300,7 +300,8 @@ export default function piSubagent(pi: ExtensionAPI) {
 			// A spent budget is a question before it is a verdict: one dialog per run, and only an explicit "Extend"
 			// answer raises it. Switched off, or with no UI, nothing is asked and the ceiling lands exactly as it did
 			// before this existed. The rungs are the config's (`subagent.extendOptions`), settled once per call, and a
-			// rung the human chose from the session menu only moves to the front of the next run's question.
+			// rung the human chose from the session menu is what the *next* run is granted without being asked — once,
+			// on that run's own base, so no run's ceiling is inherited by any other (`budget/session-budget.ts`).
 			const onCeiling = limits.askToExtend
 				? createCeilingBroker({
 						hasUI: ctx.hasUI,
@@ -310,7 +311,14 @@ export default function piSubagent(pi: ExtensionAPI) {
 						session: currentSessionBudget(),
 						onOutcome: (reason, answer) => {
 							if (answer.outcome !== "granted" || !answer.grant) return;
-							ceiling = { reason, outcome: "granted", turns: answer.grant.turns, minutes: answer.grant.minutes, remembered: answer.remembered };
+							ceiling = {
+								reason,
+								outcome: "granted",
+								turns: answer.grant.turns,
+								minutes: answer.grant.minutes,
+								remembered: answer.remembered,
+								autoApplied: answer.autoApplied,
+							};
 							emitProgress(true);
 						},
 					})
@@ -439,8 +447,8 @@ export default function piSubagent(pi: ExtensionAPI) {
 				ctx.ui.notify(`[subagent] ${formatRunning(currentGuard())}`, "info");
 				return;
 			}
-			// The one ceiling answer that is not in the config file. `ceiling.ts` can set it from its session menu, so
-			// this is where a human sees what the next question will lead with, and the only way to stop it leading.
+			// The one ceiling answer that is not in the config file. `ceiling.ts` sets it from its session menu, so this
+			// is where a human sees what later runs will be handed without asking, and the only way to take it back.
 			if (section === "budget") {
 				const session = currentSessionBudget();
 				const remembered = session.get();
@@ -452,9 +460,9 @@ export default function piSubagent(pi: ExtensionAPI) {
 				const offLadder = !ladder.some((step) => step.turns === remembered.turns && step.minutes === remembered.minutes);
 				const picked = await ctx.ui.select(
 					`pi-subagent session budget: +${remembered.turns} turns / +${remembered.minutes} min\n`
-						+ `the next spent budget offers that rung first — nothing extends until it is picked`
-						+ (offLadder ? "\n  (no longer a rung of subagent.extendOptions, so the next spent budget cannot show it)" : ""),
-					["Forget it — offer no rung first", "Keep it"],
+						+ `a later run that spends its budget is granted this once, on its own base (never a ceiling carried between runs)\n`
+						+ (offLadder ? "  (no longer a rung of subagent.extendOptions, so no later run can be granted it)" : ""),
+					["Forget it — ask each run instead", "Keep it"],
 				);
 				if (picked?.startsWith("Forget")) {
 					session.clear();

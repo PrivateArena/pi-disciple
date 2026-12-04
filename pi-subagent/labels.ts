@@ -38,9 +38,13 @@ export function formatCeiling(report: CeilingReport | undefined): string {
 	const where = report.reason === "maxTurns" ? "the turn limit" : "the time budget";
 	switch (report.outcome) {
 		case "granted":
-			// Says so when the figures were also written into the session budget, because that choice is about the runs
-			// nobody has delegated yet — every grant here was a human answering this run's question.
-			return `budget extended by the user at ${where}: +${report.turns} turns / +${report.minutes} min${report.remembered ? " (and remembered: later runs are asked with it first)" : ""}`;
+			// Says which of the three kinds of rope this was, because they are three different promises: a figure the
+			// human chose while looking at this run, the same figure also written down for the runs after it, and a
+			// figure an earlier run's answer handed to this one without a question.
+			if (report.autoApplied) {
+				return `budget extended at ${where} by the remembered session budget: +${report.turns} turns / +${report.minutes} min (not asked this run; /subagentc budget forgets it)`;
+			}
+			return `budget extended by the user at ${where}: +${report.turns} turns / +${report.minutes} min${report.remembered ? " (and remembered: later runs get it without asking)" : ""}`;
 		case "rejected":
 			return `extension declined by the user at ${where}`;
 		case "dismissed":

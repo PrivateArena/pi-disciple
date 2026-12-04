@@ -148,7 +148,7 @@ describe("/subagentc", () => {
 				notify: (text: string) => void notices.push(text),
 				select: async (title: string, labels: string[]) => {
 					asked.push({ title, labels });
-					return "Forget it — offer no rung first";
+					return "Forget it — ask each run instead";
 				},
 			},
 		};
@@ -156,7 +156,7 @@ describe("/subagentc", () => {
 		try {
 			await run("budget", where, over);
 			expect(asked[0]?.title).toContain("+200 turns / +50 min");
-			expect(asked[0]?.title).toContain("offers that rung first");
+			expect(asked[0]?.title).toContain("is granted this once, on its own base");
 			expect(session.get()).toBeUndefined();
 			expect(notices[notices.length - 1]).toContain("forgotten");
 		} finally {
