@@ -117,13 +117,14 @@ export function formatIdentityLine(details: SubagentDetails, theme: Theme): stri
 }
 
 /**
- * What the child is writing at this instant, on one line: the channel names it, the tail proves it is live.
+ * What the child is writing at this instant, on one line: the channel names it, and the tail says what it looks like.
  *
  * The tail is the newest characters of the response in flight, so it is clipped from the *front* (`clipTail`):
  * the beginning of a thinking block is the least interesting part of one, and a head clip would show a child
  * thinking about nothing in particular. This is the reason `streaming.ts` ships the text at all — pi's TUI has the
  * same problem a webview card has, and a child that has been silent for two minutes looks exactly like one that is
- * thinking hard about a hard problem.
+ * thinking hard about a hard problem. One sample is not live: the prose a response ended on survives to the next one
+ * (`ended`), and the verb says so.
  */
 export function formatStreamLine(details: SubagentDetails, theme: Theme): string {
 	const stream = details.stream;
@@ -131,7 +132,7 @@ export function formatStreamLine(details: SubagentDetails, theme: Theme): string
 	// A call whose name has not arrived yet is still the child writing: naming it "tool" would be a guess, and a
 	// card that guesses once will be believed for the whole run.
 	const label =
-		stream.channel === "toolCall" ? (stream.tool ? `calling ${stream.tool}` : "writing a call") : stream.channel === "text" ? "writing" : "thinking";
+		stream.channel === "toolCall" ? (stream.tool ? `calling ${stream.tool}` : "writing a call") : stream.ended ? "wrote" : stream.channel === "text" ? "writing" : "thinking";
 	// One line, so every whitespace run — including the newline a model puts between two thoughts — becomes a space,
 	// and the whole line is clipped, so the constant is the width a card gets rather than the width of its tail.
 	const text = stream.tail.replace(/\s+/g, " ").trim();

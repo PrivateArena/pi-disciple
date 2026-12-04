@@ -266,6 +266,8 @@ export default function piSubagent(pi: ExtensionAPI) {
 			// A granted extension goes on the live card, so a run that got more rope looks like one.
 			let ceiling: CeilingReport | undefined;
 			let latest: RunProgress = { turns: 0, toolCalls: 0, elapsedMs: 0, phase: "thinking", generated: { outputTokens: 0, ms: 0 } };
+			/** Whether the last thing the frontend was told was an ended response, which is what the floor must let through once. */
+			let endedSent = false;
 			let lastEmitAt = 0;
 			const emitProgress = (force = false) => {
 				if (!onUpdate) return;
@@ -333,7 +335,12 @@ export default function piSubagent(pi: ExtensionAPI) {
 					callId: toolCallId,
 					onProgress: (progress) => {
 						latest = progress;
-						emitProgress();
+						// A response ending is a boundary, not a tick: `child.ts` calls this milliseconds after the sample that
+						// carried the response's last characters, so the floor would drop the only event that tells a frontend
+						// the text is finished — and the page it ended on would survive in the tracker and never reach a card.
+						const ended = progress.stream?.ended === true;
+						emitProgress(ended !== endedSent);
+						endedSent = ended;
 					},
 				});
 				const removed = await pruneTranscripts(childSessionDir(ctx.sessionManager.getSessionDir()), limits.keepTranscripts);

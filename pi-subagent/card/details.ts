@@ -140,8 +140,9 @@ export interface SubagentDetails extends SubagentCardFields {
 	 */
 	generated?: GenerationStats;
 	/**
-	 * The response that is streaming *right now*, absent between responses and always absent on a settled card —
-	 * a finished run has nothing in flight. Its `outputTokens` may be an estimate the provider had not named yet,
+	 * The response that is streaming *right now*, absent on a settled card — a finished run has nothing in flight.
+	 * Between responses only the prose a response ended on is still there, labelled `ended`, and it stops being
+	 * reported the moment the next one writes characters. Its `outputTokens` may be an estimate the provider had not named yet,
 	 * which `estimated` says, so a card can show a speed while the child writes instead of only after (`streaming.ts`).
 	 */
 	stream?: StreamProgress;

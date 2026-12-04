@@ -61,6 +61,12 @@ export interface StreamProgress {
 	tool?: string;
 	/** The newest characters on {@link channel}, clipped to {@link STREAM_PREVIEW_CHARS}. */
 	tail?: string;
+	/**
+	 * The response this sample describes has ended, and this is the text it ended on. Set until the NEXT response
+	 * writes its first characters, which resets the counters (`end()`). Published because a frontend draws a cursor
+	 * at the end of this text, and a cursor belongs to characters that can still change.
+	 */
+	ended?: true;
 }
 
 /** The part of a pi `AssistantMessageEvent` this module can use; anything else is a no-op, not an error. */
@@ -90,8 +96,9 @@ export interface StreamTracker {
 	 * missed start event is the event and not the numbers.
 	 */
 	offer(event: StreamEvent | undefined, message?: StreamMessage, atMs?: number, turn?: number): void;
-	/** The response ended (or the run did): {@link sample} says nothing until the next `begin`. */
-	end(): void;
+	/** The response ended. Only prose survives the boundary, as an {@link StreamProgress.ended} sample, until the next
+	 * response writes characters of its own; a thought belongs to the reasoning trail and a call to the call list. */
+	end(atMs?: number): void;
 	/** The counters for the response in flight, as of `atMs`; undefined while no response is streaming. */
 	sample(atMs?: number): StreamProgress | undefined;
 }
@@ -112,6 +119,16 @@ export const STREAM_PREVIEW_CHARS = 1_200;
 
 /** How much is kept before clipping, so a clip is a `slice` and not a rebuild of every delta. */
 const TAIL_BUFFER_CHARS = STREAM_PREVIEW_CHARS * 3;
+
+/**
+ * An event that closes a content block. It names a block that FINISHED, which is not the same fact as the block that
+ * is being written: pi reports the closes in its own order, and a run measured on 1.7 sent `thinking_end` for block 0
+ * after the `text_delta`s of block 1 (capture: `vsix-amulet2/tmp/ended-wire.jsonl`). Taking an end event as a live
+ * signal wipes the tail of the paragraph that just ended — which is the one page `end()` exists to publish.
+ */
+function isBlockEnd(type: string | undefined): boolean {
+  return typeof type === "string" && type.endsWith("_end");
+}
 
 /** Which channel an event type belongs to; `start`/`delta`/`end` of one channel all name the same one. */
 function channelFor(type: string | undefined): StreamChannel | undefined {
@@ -180,6 +197,10 @@ interface LiveResponse {
 	reported: number;
 	channel?: StreamChannel;
 	tool?: string;
+	/** True once this response ended with prose still on the screen; see {@link StreamProgress.ended}. */
+	ended?: boolean;
+	/** The moment {@link ended} was set, which is where this response's clock stops. */
+	endedAt?: number;
 	/** The content slot the tail belongs to; a new block starts a new tail. */
 	index?: number;
 	tail: string;
@@ -224,30 +245,66 @@ export function createStreamTracker(): StreamTracker {
 			if (reported !== undefined && reported > live.reported) live.reported = reported;
 			const channel = channelFor(event?.type);
 			if (!channel) return;
-			live.channel = channel;
-			const index = finiteNumber(event?.contentIndex) ?? live.index;
-			if (index !== live.index) {
-				live.index = index;
-				live.tail = "";
+			// An end event is a receipt, not a live signal. It names a block that FINISHED, and pi closes its blocks in an
+			// order the deltas did not follow: a measured pi 1.7 run sent `thinking_end` for block 0 *after* the `text_delta`s
+			// of block 1. Believing one switched the card back to a finished channel and wiped the page the response had
+			// just ended on — which is the one thing `end()` exists to publish. What a closing event of the live channel is
+			// worth is the tool name it carries, so that half still runs.
+			const closing = isBlockEnd(event?.type);
+			if (closing && channel !== live.channel) return;
+			if (!closing) {
+				live.channel = channel;
+				const index = finiteNumber(event?.contentIndex) ?? live.index;
+				if (index !== live.index) {
+					live.index = index;
+					live.tail = "";
+				}
 			}
 			if (channel === "toolCall") {
 				// The name arrives with the block, so an event before it names nothing: keep the previous answer rather
 				// than invent one, and clear it when the response moves to another channel — a child that wrote a call
 				// and then wrote its report is not calling anything, and a card told `bash` would keep saying so.
-				const name = toolNameAt(message, index);
+				const name = toolNameAt(message, finiteNumber(event?.contentIndex) ?? live.index);
 				if (name) live.tool = name;
-			} else {
+			} else if (!closing) {
 				live.tool = undefined;
 			}
 			const delta = typeof event?.delta === "string" ? event.delta : "";
 			if (!delta) return;
+			// The first characters of a response that began after the one being shown: that one's clock, counters and
+			// tail describe a paragraph that is over, so this one starts its own (`end()` keeps it until now).
+			if (live.ended) {
+				live.ended = false;
+				live.startedAt = atMs;
+				live.endedAt = undefined;
+				live.firstTokenAt = undefined;
+				live.chars = 0;
+				live.reported = 0;
+				live.tail = "";
+			}
 			live.firstTokenAt ??= atMs;
 			live.chars += delta.length;
 			live.tail = `${live.tail}${delta}`.slice(-TAIL_BUFFER_CHARS);
 		},
 
-		end() {
-			live = undefined;
+		end(atMs = Date.now()) {
+			if (!live) return;
+			// Prose is the only channel with nothing else on the card to hold its text. A thought is in
+			// `details.reasoning` by now (`reasoning.ts` reads the blocks at `message_end`), and the call a response ended
+			// by writing is on the nested-call list the moment `tool_execution_start` lands — so keeping either tail would
+			// print one paragraph twice, once settled and once labelled live.
+			if (live.channel !== "text") {
+				live = undefined;
+				return;
+			}
+			// What a sentence ended on therefore survives the boundary, and it survives because progress events fire on a
+			// cadence rather than on this boundary: a child's answer often finishes between two of them, and the reader
+			// would be left watching the middle of a paragraph until the settled report lands.
+			live.ended = true;
+			// The clock stops here. `decodeMs` is the denominator of a speed, and a response that wrote six tokens while it
+			// was running a build for a minute would otherwise be printed as a token a second — the last rate a card shows
+			// is the one measured across a tool call.
+			live.endedAt = atMs;
 		},
 
 		sample(atMs = Date.now()) {
@@ -259,14 +316,18 @@ export function createStreamTracker(): StreamTracker {
 			const outputTokens = Math.max(estimate, live.reported);
 			// `estimated` means "this count is not the provider's alone": true whenever the estimate won.
 			const estimated = outputTokens > live.reported;
+			// An ended response is measured to its own end, not to the caller's clock: its counters are frozen, so an
+			// interval that keeps growing would turn the sample into a speed no model wrote (`end`).
+			const stop = live.endedAt ?? atMs;
 			return {
 				turn: live.turn,
-				ms: Math.max(0, atMs - live.startedAt),
-				...(live.firstTokenAt === undefined ? {} : { decodeMs: Math.max(0, atMs - live.firstTokenAt) }),
+				ms: Math.max(0, stop - live.startedAt),
+				...(live.firstTokenAt === undefined ? {} : { decodeMs: Math.max(0, stop - live.firstTokenAt) }),
 				chars: live.chars,
 				outputTokens,
 				estimated,
 				...(live.channel ? { channel: live.channel } : {}),
+				...(live.ended ? { ended: true } : {}),
 				...(live.tool ? { tool: live.tool } : {}),
 				...(live.tail ? { tail: clipTail(live.tail, STREAM_PREVIEW_CHARS) } : {}),
 			};

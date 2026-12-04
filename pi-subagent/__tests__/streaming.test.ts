@@ -25,6 +25,85 @@ describe("the stream tracker", () => {
 		expect(live.sample(NOW)).toBeUndefined();
 	});
 
+	it("reads a closed block as a receipt, because pi does not close them in the order it wrote them", () => {
+		// Measured on pi 1.7 (`vsix-amulet2/tmp/ended-wire.jsonl`): `thinking_end` for block 0 arrived *after* the
+		// `text_delta`s of block 1. Taking that as a live signal switched the card back to a finished channel and
+		// wiped the answer the response had just written, which left the survived page empty on the wire.
+		const live = createStreamTracker();
+		const message = partial(NOW - 100);
+		live.begin(1, message);
+		live.offer({ type: "thinking_delta", contentIndex: 0, delta: "a thought" }, message, NOW);
+		live.offer({ type: "text_delta", contentIndex: 1, delta: "the answer" }, message, NOW);
+		live.offer({ type: "thinking_end", contentIndex: 0 }, message, NOW);
+		live.offer({ type: "text_end", contentIndex: 1 }, message, NOW);
+		expect(live.sample(NOW)?.channel).toBe("text");
+		expect(live.sample(NOW)?.tail).toBe("the answer");
+		live.end(NOW);
+		expect(live.sample(NOW + 1_000)?.tail).toBe("the answer");
+	});
+
+	it("keeps what a sentence ended on, and says the response is over", () => {
+		const live = createStreamTracker();
+		const message = partial(NOW - 1_000);
+		live.begin(1, message);
+		live.offer({ type: "text_delta", contentIndex: 0, delta: "the report's last line" }, message, NOW);
+		live.end();
+		// A child's answer often finishes between two progress events, so the page it ended on is the newest thing a
+		// reader can be shown — but labelled as finished, because no further characters are coming for it.
+		expect(live.sample(NOW + 500)).toMatchObject({ tail: "the report's last line", chars: 22, ended: true });
+		// The next response has its own clock and its own text.
+		const next = partial(NOW + 1_000);
+		live.begin(2, next);
+		live.offer({ type: "text_delta", contentIndex: 0, delta: "abc" }, next, NOW + 1_200);
+		expect(live.sample(NOW + 1_200)).toMatchObject({ turn: 2, tail: "abc", chars: 3 });
+		expect(live.sample(NOW + 1_200)?.ended).toBeUndefined();
+	});
+
+	it("starts the next response's numbers even when no start event announced it", () => {
+		const live = createStreamTracker();
+		const message = partial(NOW - 1_000);
+		live.begin(1, message);
+		live.offer({ type: "text_delta", contentIndex: 0, delta: "the report's last line" }, message, NOW);
+		live.end();
+		// An un-stamped message is the case `offer` exists for: no `message_start` was seen, so the response in the
+		// sample is the one being watched. Characters after an ended response are a NEW response's, and a page from the
+		// finished one is not their text — so the counters restart instead of summing across the boundary.
+		live.offer({ type: "text_delta", contentIndex: 0, delta: "abc" }, {}, NOW + 2_000);
+		expect(live.sample(NOW + 2_000)).toMatchObject({ tail: "abc", chars: 3 });
+		expect(live.sample(NOW + 2_000)?.ended).toBeUndefined();
+	});
+
+	it("stops the clock with the response, because a frozen numerator cannot divide a running interval", () => {
+		const live = createStreamTracker();
+		const message = partial(NOW - 1_000);
+		live.begin(1, message);
+		live.offer({ type: "text_delta", contentIndex: 0, delta: "x".repeat(40) }, message, NOW - 500);
+		live.end(NOW);
+		const stopped = live.sample(NOW);
+		expect(stopped?.decodeMs).toBe(500);
+		// A survived tail is read during whatever the child calls next, which can be a minute of build. The sample is
+		// the response's own final numbers then and now, or a card would print a token a second for a ten-token answer.
+		expect(live.sample(NOW + 120_000)).toEqual(stopped);
+	});
+
+	it("drops the text another part of the card already shows", () => {
+		// A thought belongs to `details.reasoning` (read from the settled message) and the call a response ended by
+		// writing belongs to the nested-call list (announced by `tool_execution_start`) — so keeping either tail would
+		// print one paragraph twice: once settled, once labelled live.
+		for (const part of [
+			{ type: "thinking_delta", contentIndex: 0, delta: "a thought" },
+			{ type: "toolcall_delta", contentIndex: 1, delta: '{"command":' },
+		]) {
+			const live = createStreamTracker();
+			const message = partial(NOW - 100);
+			live.begin(1, message);
+			live.offer(part, message, NOW);
+			expect(live.sample(NOW)?.tail).toBe(part.delta);
+			live.end();
+			expect(live.sample(NOW)).toBeUndefined();
+		}
+	});
+
 	it("counts a streamed response by characters until the provider names tokens", () => {
 		const live = createStreamTracker();
 		const message = partial(NOW - 2_000);

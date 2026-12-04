@@ -401,14 +401,15 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 				// message ends a response — retiring on a tool result would drop the counters of a response that is
 				// still arriving.
 				if (event.message.role === "assistant") live.end();
+				// A thought becomes card content the moment its response ends, and the guaranteed report turn is no exception:
+				// `live.end()` above has just retired the live copy of it, so without this line the child's LAST thought — the one
+				// it wrote the report from — is on the card for a second and then nowhere at all. Only the counting is exempt.
+				if (event.message.role === "assistant") trail.add(turns + 1, assistantThinking(event.message));
 				// The final turn is logged, not counted: it is the guarantee, not more work by the child.
 				if (inFinalTurn) break;
 				if (event.message.role === "assistant") {
 					streaming = { text: false, toolCall: false, callText: false };
 					remindAboutCallText(event.message);
-					// The number the card prints is the turn about to finish: `turns` counts finished turns and is
-					// incremented below, so the thought it just had belongs to `turns + 1`.
-					trail.add(turns + 1, assistantThinking(event.message));
 					turns++;
 					if (turns >= clock.maxTurns()) {
 						// A spent turn budget is a question before it is a verdict (`budget/ceiling-clock.ts`): with a
