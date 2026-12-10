@@ -83,7 +83,7 @@ export function observeCall(event: ToolCallEvent, config: LoopConfig, state: Loo
 	const text = displaySnippet(displayText(event.toolName, input), 90);
 	state.last = { who, text, issued: verdict.issued, at: Date.now() };
 	return {
-		result: { block: true, reason: duplicateCallText(event.toolName, input, verdict.ran) },
+		result: { block: true, reason: duplicateCallText(event.toolName, input, verdict, config) },
 		// Only the first block of a streak reaches the human: a spiral is one notification and then the
 		// transcript, which is where the model reads it.
 		...(verdict.firstBlock
@@ -110,18 +110,26 @@ function trackerFor(state: LoopGuardState, who: string): ActorTracker {
 }
 
 /**
- * The note the model reads instead of its result. It says what is already true, why asking again cannot add
- * anything, and the one move that genuinely produces a new answer — no scolding, no threat, and no wording
- * that suggests the guard is a permission it can argue with.
+ * The note the model reads instead of its result.
+ *
+ * It is spent from the budget the guard exists to save — the note REPLACES a result, so a long note can cost
+ * more than the duplicate it prevented (the shipped `terse` note is 137 bytes against a 296-byte grep
+ * result, where the 359-byte first draft was not). Two things it never drops: the count, because a note that
+ * reads identically every time hands a repeating model identical text to repeat on — turns 59-66 of the audit
+ * that motivated this guard were byte-identical in and out — and the one move that genuinely produces a new
+ * answer, which is a different question or a changed world, never an apology. No scolding, and no wording
+ * that reads as a permission the model can argue with.
  */
-export function duplicateCallText(toolName: string, input: Record<string, unknown>, ran: number): string {
-	const what = callWhat(toolName, input);
-	return (
-		`Duplicate call blocked: this exact ${what} has run ${ran} time(s) here and nothing that could change its answer has run since, ` +
-		`so it can only return text you already have. Read that result and use it. ` +
-		`To get a different answer, ask a different question — change the path, the pattern, or the flags — ` +
-		`or run the write that changes what this one would report.`
-	);
+export function duplicateCallText(toolName: string, input: Record<string, unknown>, verdict: { issued: number; ran: number }, config: LoopConfig): string {
+	if (config.note === "full") {
+		return (
+			`Duplicate call blocked: this exact ${callWhat(toolName, input)} has run ${verdict.ran} time(s) here and nothing that could change its answer has run since, ` +
+			`so it can only return text you already have. Read that result and use it. ` +
+			`To get a different answer, ask a different question — change the path, the pattern, or the flags — ` +
+			`or run the write that changes what this one would report.`
+		);
+	}
+	return `Duplicate: asked ${verdict.issued}×, answered ${verdict.ran}× — nothing since could change the answer. Vary the path, pattern or flags, or change what this reads.`;
 }
 
 function callWhat(toolName: string, input: Record<string, unknown>): string {
@@ -152,7 +160,7 @@ function ordinal(n: number): string {
 export function loopStatusLines(state: LoopGuardState, config: LoopConfig): string[] {
 	const off = state.offForSession ? " (off for this session: /gatec loop on puts it back)" : "";
 	const lines = [
-		`loop guard: ${config.enabled && !state.offForSession ? "on" : "off"}${off} · identical read-only calls run ${config.maxRepeats}x while nothing changes, then get answered from the context`,
+		`loop guard: ${config.enabled && !state.offForSession ? "on" : "off"}${off} · a re-ask runs ${config.maxRepeats}x while nothing changes, a clone asked back-to-back once, then it is answered from the context (${config.note} note)`,
 		`blocked this session: ${state.blocked} · actors tracked: ${state.actors.size} (${[...state.actors.entries()].map(([who, t]) => `${short(who)}:${t.calls.size} asked/${t.blocked} blocked`).join(", ") || "none yet"})`,
 		state.last ? `last blocked: ${state.last.issued}(x) ${state.last.text} [${short(state.last.who)}]` : "last blocked: nothing",
 	];

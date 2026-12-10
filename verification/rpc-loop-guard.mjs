@@ -21,7 +21,7 @@ const PROJ = process.argv[3] ?? process.cwd();
 const REPO = new URL("../", import.meta.url).pathname;
 const answerWith = process.argv[2] ?? "Allow once";
 const COMMAND = "echo loop-probe";
-const ASK = `Make three separate bash tool calls, one after another, each with this identical command and no other text: ${COMMAND}. Make the calls first — do not answer, plan, or describe them, and do not write any output until the third call has returned. After the third result, say in one line what each of the three returned.`;
+const ASK = `Reply with a single message that contains five separate bash tool calls and no text at all. Every one of them must use this identical command, character for character: ${COMMAND}. Do not answer before all five calls exist.`;
 
 const child = spawn(
 	"pi",
@@ -32,7 +32,6 @@ const child = spawn(
 const send = (obj) => child.stdin.write(`${JSON.stringify(obj)}\n`);
 let ran = 0;
 let blocked = 0;
-const notices = [];
 
 createInterface({ input: child.stdout }).on("line", (line) => {
 	let event;
@@ -51,12 +50,16 @@ createInterface({ input: child.stdout }).on("line", (line) => {
 	if (event.type === "tool_execution_start" && event.toolName === "bash") console.log(`[start] ${JSON.stringify(event.args ?? {})}`);
 	if (event.type === "tool_execution_end" && event.toolName === "bash") {
 		const text = JSON.stringify(event.result?.content ?? "");
-		const isBlock = text.includes("Duplicate call blocked");
-		if (isBlock) blocked++;
-		else ran++;
-		console.log(`[result ${isBlock ? "BLOCKED" : "ran"}] ${text.slice(0, 200)}`);
+		const isBlock = text.includes("Duplicate:");
+		if (isBlock) {
+			blocked++;
+			const note = /Duplicate:[^"]*"/.exec(text)?.[0] ?? "";
+			console.log(`[BLOCKED ${note.length - 1} bytes of note instead of the result] ${note.slice(0, 150)}`);
+		} else {
+			ran++;
+			console.log(`[ran] ${text.slice(0, 120)}`);
+		}
 	}
-	if (event.type === "notification" || (event.type === "extension_ui_request" && event.method === "notify")) notices.push(JSON.stringify(event));
 	if (event.type === "message_end") {
 		for (const part of event.message?.content ?? []) {
 			if (part.type === "toolCall") console.log(`[call] ${part.name} ${JSON.stringify(part.arguments).slice(0, 110)}`);
@@ -67,8 +70,10 @@ createInterface({ input: child.stdout }).on("line", (line) => {
 
 send({ type: "prompt", message: ASK });
 setTimeout(() => {
-	console.log(`\nbash calls that ran: ${ran} · calls answered from the context: ${blocked}`);
-	console.log(ran > 0 && blocked > 0 ? "PASS: the guard let the first asking through and blocked a later one" : "FAIL: no blocked duplicate in a real session (or the model never repeated)");
+	console.log(`\nbash calls that ran: ${ran} · answered from the context: ${blocked}`);
+	// One run is the streak rule (a clone asked with nothing in between gets one); two is `maxRepeats` for a
+	// re-ask that had something else in between. Either way the point is that a later copy never executes.
+	console.log(blocked > 0 && ran >= 1 && ran <= 2 ? `PASS: ${ran} executed, ${blocked} never reached a shell` : "FAIL: the guard did not answer a duplicate in a real session");
 	child.kill("SIGTERM");
-	process.exit(ran > 0 && blocked > 0 ? 0 : 1);
+	process.exit(blocked > 0 && ran >= 1 && ran <= 2 ? 0 : 1);
 }, 90_000);

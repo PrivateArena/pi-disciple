@@ -8,7 +8,7 @@
  * read-only call is really executed before the harness answers it with a pointer instead.
  */
 
-import { checkedPattern, readBoolean, readNumber } from "./tolerant-parse.ts";
+import { checkedPattern, readBoolean, readNumber, trimmed } from "./tolerant-parse.ts";
 import { isRecord } from "./action-vocabulary.ts";
 
 export interface LoopConfig {
@@ -27,7 +27,17 @@ export interface LoopConfig {
 	mutatingCommands: string[];
 	/** Tool names the guard never judges (their repeats are the tool's own business). */
 	excludeTools: string[];
+	/**
+	 * How much the blocked call is told. The note REPLACES the result, so its length is spent from the same
+	 * budget the guard is saving: `terse` (default) is one line with the asking count in it, `full` explains
+	 * the mechanism as well. The count is in both on purpose — a note that reads the same every time puts the
+	 * same text in front of a model that is already repeating itself, which is the failure being treated.
+	 */
+	note: "terse" | "full";
 }
+
+/** The two note styles, and the shipped one. */
+export const LOOP_NOTE_STYLES = ["terse", "full"] as const;
 
 /**
  * On by default: the loop it stops costs the whole run, and what it costs on a false positive is one call
@@ -40,6 +50,7 @@ export const DEFAULT_LOOP_CONFIG: LoopConfig = {
 	readOnlyCommands: [],
 	mutatingCommands: [],
 	excludeTools: [],
+	note: "terse",
 };
 
 /** Bounds a config can be told: a guard that counts forever is a leak, and one that counts nothing is off. */
@@ -97,6 +108,14 @@ export function parseLoopConfig(raw: unknown, where: string, errors: string[]): 
 	if (mutating) loop.mutatingCommands = mutating;
 	const excluded = list("excludeTools");
 	if (excluded) loop.excludeTools = excluded.map((name) => name.toLowerCase());
+	const note = trimmed(doc.note);
+	if (note !== undefined) {
+		if (!LOOP_NOTE_STYLES.includes(note as (typeof LOOP_NOTE_STYLES)[number])) {
+			errors.push(`${where}.note must be one of ${LOOP_NOTE_STYLES.join(" | ")}, ignored`);
+		} else {
+			loop.note = note as LoopConfig["note"];
+		}
+	}
 	return loop;
 }
 
@@ -113,7 +132,7 @@ export function mergeLoopConfigs(files: readonly (Partial<LoopConfig> | undefine
 	const merged: LoopConfig = { ...DEFAULT_LOOP_CONFIG, readOnlyCommands: [], mutatingCommands: [], excludeTools: [] };
 	for (const loop of files) {
 		if (!loop) continue;
-		for (const key of ["enabled", "maxRepeats", "windowCalls"] as const) {
+		for (const key of ["enabled", "maxRepeats", "windowCalls", "note"] as const) {
 			const value = loop[key];
 			if (value !== undefined) Object.assign(merged, { [key]: value });
 		}

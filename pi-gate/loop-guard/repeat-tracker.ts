@@ -6,6 +6,14 @@
  * the test — the test is *same question, and no write since the last asking* — so a model that interleaves
  * other reads is still caught, and a model that re-runs a test after an edit is never caught.
  *
+ * One exception, and it is arithmetic rather than judgement: **a call asked again with nothing at all in
+ * between gets one run, not two.** Between two back-to-back asks of the same question nothing executed, so
+ * the second cannot return anything the first did not, and the only reason `maxRepeats` is above 1 is the
+ * model that did not believe an answer it read several turns ago — a reason that does not apply to a clone
+ * emitted in the same breath. The audit that set this number out issued 6-8 clones of one command per turn
+ * for 13 turns and issued *zero* back-to-back identical calls in its 53 clean turns, so the rule costs a
+ * clean run nothing.
+ *
  * State is per actor on purpose: a child's greps must not make the parent's identical grep look like a
  * repeat (the child has its own context, and it is the one holding the answer), and two children must not
  * shadow each other.
@@ -21,11 +29,18 @@ export interface AskedCall {
 	lastSeq: number;
 	firstCallId: string;
 	lastCallId: string;
+	/** A notice already went to the human for this streak of blocks (it is reset when the call is allowed). */
+	noticed: boolean;
 }
 
 export interface ActorTracker {
 	seq: number;
 	calls: Map<string, AskedCall>;
+	/**
+	 * Key of the call this actor made *immediately* before — nothing else observed between them, which is what
+	 * a clone inside one assistant message looks like from here. Reset by a write, since the world did change.
+	 */
+	lastKey?: string;
 	/** Blocked duplicates in this actor: the number that says "the guard is fighting something". */
 	blocked: number;
 }
@@ -43,6 +58,8 @@ export interface RepeatVerdict {
 	ran: number;
 	/** How many calls ago the previous asking of the same question was. */
 	ago: number;
+	/** True when the previous thing this actor did was ask this same question. */
+	backToBack: boolean;
 	firstCallId: string;
 	lastCallId: string;
 	/** True when this is the first blocked copy: the only one worth telling the human about. */
@@ -53,16 +70,18 @@ export interface RepeatVerdict {
  * Count one read-only call and say whether to block it.
  *
  * Called once per `tool_call` event, and pi runs a batch's `tool_call` handlers strictly in order before any
- * of the batch executes, so eight clones in one message arrive here as eight ordered questions: the first two
- * run, the other six are blocked without ever reaching a shell, a dialog, or the context.
+ * of the batch executes, so eight clones in one message arrive here as eight ordered questions: the first
+ * runs, the other seven are blocked without ever reaching a shell, a dialog, or the context.
  */
 export function countRead(tracker: ActorTracker, key: string, callId: string, config: LoopConfig): RepeatVerdict | undefined {
 	tracker.seq++;
 	const window = tracker.seq;
+	const backToBack = tracker.lastKey === key;
+	tracker.lastKey = key;
 	const seen = tracker.calls.get(key);
 	if (!seen) {
 		prune(tracker, window, config);
-		tracker.calls.set(key, { issued: 1, ran: 1, lastSeq: window, firstCallId: callId, lastCallId: callId });
+		tracker.calls.set(key, { issued: 1, ran: 1, lastSeq: window, firstCallId: callId, lastCallId: callId, noticed: false });
 		return undefined;
 	}
 	const ago = window - seen.lastSeq;
@@ -74,26 +93,35 @@ export function countRead(tracker: ActorTracker, key: string, callId: string, co
 		seen.issued = 1;
 		seen.ran = 1;
 		seen.firstCallId = callId;
+		seen.noticed = false;
 		return undefined;
 	}
-	if (seen.ran >= config.maxRepeats) {
+	// A clone asked again with nothing in between gets the one run it can be answered from; a re-ask after
+	// the model went and looked at something else keeps its full `maxRepeats`.
+	const allowance = backToBack ? 1 : config.maxRepeats;
+	if (seen.ran >= allowance) {
 		tracker.blocked++;
+		const firstBlock = !seen.noticed;
+		seen.noticed = true;
 		return {
 			issued: seen.issued,
 			ran: seen.ran,
 			ago,
+			backToBack,
 			firstCallId: seen.firstCallId,
 			lastCallId: seen.lastCallId,
-			firstBlock: seen.issued === config.maxRepeats + 1,
+			firstBlock,
 		};
 	}
 	seen.ran++;
+	seen.noticed = false;
 	return undefined;
 }
 
 /** A write (or anything that could be one): every earlier answer is now potentially stale, so none of it counts. */
 export function noteWrite(tracker: ActorTracker): void {
 	tracker.calls.clear();
+	tracker.lastKey = undefined;
 	tracker.seq++;
 }
 
