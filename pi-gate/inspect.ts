@@ -64,6 +64,9 @@ const PATH_PARAM_NAMES = [
  */
 export const NETWORK_PARAM_NAMES = ["url", "uri", "endpoint", "href"];
 
+/** `>`/`>>`/`2>`/`&>` with a target — output only, never `<`. */
+const OUTPUT_REDIRECT_RE = /(?:\d*&?>{1,2})\s*("[^"]*"|'[^']*'|[^\s;|&()<>]+)/g;
+
 /** `>`/`>>`/`<`/`2>`/`&>` targets. */
 const REDIRECT_RE = /(?:\d*&?>{1,2}|<{1,2})\s*("[^"]*"|'[^']*'|[^\s;|&()<>]+)/g;
 
@@ -83,6 +86,26 @@ export function looksLikePath(token: string): boolean {
 	if (/^([/\\]|~[/\\]|\.\.?[/\\]|\$HOME[/\\])/.test(token)) return true;
 	if (token.includes("/")) return true;
 	return /^\.{0,2}[A-Za-z0-9_.+-]*\.[A-Za-z][A-Za-z0-9]*$/.test(token);
+}
+
+/**
+ * True when a segment sends output to a file. Input redirection is NOT here: `wc -l < f` reads `f` and makes
+ * nothing, and counting it as a write would leave the loop guard blind to the most ordinary reads — while
+ * {@link redirectTargets} must keep counting `<` too, because a file a call reads is still a file a rule may
+ * care about. Two different questions, two different functions.
+ *
+ * Like {@link redirectTargets} this scans raw text, so `grep "a > b" f` looks like a redirect. Wrong in the
+ * safe direction: the call becomes a write, which means it is never answered from memory, only that it
+ * retires earlier answers.
+ */
+export function hasOutputRedirect(seg: string): boolean {
+	for (const match of seg.matchAll(OUTPUT_REDIRECT_RE)) {
+		const target = (match[1] ?? "").replace(/^["']|["']$/g, "");
+		// `/dev/null` and a URL name no file this call changes, and `2>&1` has no target at all.
+		if (!target || target.startsWith("(") || target === "/dev/null" || looksLikeUrl(target)) continue;
+		return true;
+	}
+	return false;
 }
 
 export function redirectTargets(seg: string): string[] {

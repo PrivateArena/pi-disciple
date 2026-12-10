@@ -30,7 +30,7 @@ import { handleToolCall, attachNote, type GateState, type PendingNotes } from ".
 import { activeRuleIds } from "./output-guard/detection.ts";
 import { builtinRuleIds } from "./output-guard/rule-registry.ts";
 import { createGuardBudget, refillGuardBudget, resetGuardCounters, resetGuardSession } from "./output-guard/session-budget.ts";
-import { createLoopGuardState, loopStatusLines, observeCall, resetLoopGuard } from "./loop-guard/loop-guard.ts";
+import { createLoopGuardState, loopStatusLines, noteWorldChanged, observeCall, resetLoopGuard } from "./loop-guard/loop-guard.ts";
 import { effectiveGuardAction, guardTurnEnd, type GuardTurnState } from "./output-guard/turn-end-pipeline.ts";
 import { ALLOW_ALL_WINDOW_MINUTES, ALLOW_ALL_WINDOW_MS, type AllowAll } from "./policy-resolution/override-mode.ts";
 import { DEFAULT_GATE_CONFIG } from "./config-contract/gate-section.ts";
@@ -254,21 +254,41 @@ export default function piGate(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (disabled()) return;
 		const gateState = state(ctx);
 		// **The loop guard is asked first.** A call the context has already answered must never reach the
 		// human as a dialog, and it must never reach a shell: the whole cost of the spiral this stops is one
 		// identical result copied into the context per turn, and a dialog would pay that in attention instead.
-		const looped = observeCall(event, gateState.policy.config.loop, loopState);
+		//
+		// It is asked even when the gate is off, and only told to block when it is not: keeping the ledger
+		// true while `/gatec off` means a write performed in between is seen, so switching the guard back on
+		// cannot bring a stale answer with it. `emitToolCall` has no per-handler catch (unlike
+		// `emitToolResult`), so a throw here would reach the model as an engine error and skip
+		// `observeSubagentCall`, leaving later dialogs without the child's role: the guard never gets to be
+		// the reason a call fails, and says so once rather than per call.
+		let looped: ReturnType<typeof observeCall>;
+		try {
+			looped = observeCall(event, gateState.policy.config.loop, loopState, !disabled());
+		} catch (error) {
+			looped = undefined;
+			if (loopState.errors++ === 0) ctx.ui.notify(`[gate] loop guard failed and let the call through: ${String(error).slice(0, 140)} — /gatec loop off to silence it`, "warning");
+		}
 		if (looped) {
 			if (looped.notice) ctx.ui.notify(looped.notice, "warning");
 			footer(ctx);
 			return looped.result;
 		}
+		if (disabled()) return;
 		const result = await handleToolCall(event, ctx, gateState);
 		// The model made a call that worked: the guard's budget is for the trouble it is in, not for the run.
 		if (!result?.block) refillGuardBudget(guardBudget);
 		return result;
+	});
+
+	// A shell the human ran themselves is the one write the guard cannot see coming — `! ./regen.sh` between
+	// two turns changes what a read would report. Nothing is judged here; every answer is retired.
+	pi.on("user_bash", (_event, ctx) => {
+		noteWorldChanged(loopState);
+		if (!disabled()) footer(ctx);
 	});
 
 	// The output guard: a call the model wrote as text instead of making would end the run as an answer.

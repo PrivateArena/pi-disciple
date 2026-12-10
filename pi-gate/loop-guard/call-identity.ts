@@ -34,27 +34,44 @@ function canonicalise(value: unknown, shell: boolean): unknown {
 }
 
 /**
- * One space between tokens, newlines gone, `trim`med — outside quotes only.
+ * One space between tokens, a newline kept as a newline, `trim`med — outside quotes only.
  *
- * `grep -rn  foo  src` and `grep -rn foo\nsrc` are one question; `grep "a  b"` and `grep "a b"` are not.
+ * `grep -rn  foo  src` and `grep -rn foo src` are one question; `grep "a  b"` and `grep "a b"` are not. A run
+ * of whitespace that contains a newline collapses to a newline rather than to a space, because folding the
+ * two together once merged two different heredoc bodies onto one key — a false block, the one mistake this
+ * function is not allowed to make. A layout difference across a newline therefore costs a missed block, which
+ * is the cheap direction: the call runs, and the context pays once.
  */
 export function collapseSpacing(command: string): string {
 	let out = "";
 	let quote: '"' | "'" | null = null;
 	let previous = "";
+	let blanks = "";
+	const flush = () => {
+		if (blanks) out += blanks.includes("\n") || blanks.includes("\r") ? "\n" : " ";
+		blanks = "";
+	};
 	for (const char of command) {
 		if (quote) {
 			out += char;
 			if (char === quote && !(quote === '"' && previous === "\\")) quote = null;
-		} else if (char === '"' || char === "'") {
+			continue;
+		}
+		if (char === '"' || char === "'") {
+			flush();
 			out += char;
 			quote = char;
-		} else if (/\s/.test(char)) {
-			if (!/\s$/.test(out)) out += " ";
-		} else {
-			out += char;
+			continue;
 		}
+		if (/\s/.test(char)) {
+			blanks += char;
+			continue;
+		}
+		flush();
+		out += char;
 		previous = char;
 	}
-	return out.trim();
+	// A trailing `;` is not part of the question: `git status` and `git status;` are the same call, and the
+	// model types both depending on whether it meant to chain something it then did not.
+	return out.replace(/;+\s*$/, "").trim();
 }

@@ -19,7 +19,7 @@ import { displaySnippet } from "../render/text.ts";
 import type { ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { callHead, classifyCall } from "./call-effect.ts";
 import { callKey } from "./call-identity.ts";
-import { countRead, createActorTracker, noteWrite, type ActorTracker } from "./repeat-tracker.ts";
+import { countRead, createActorTracker, markBlocked, noteWrite, type ActorTracker } from "./repeat-tracker.ts";
 
 /** Actors kept in memory: the session plus this many child runs, oldest dropped. */
 export const ACTOR_LIMIT = 32;
@@ -39,17 +39,28 @@ export interface LoopGuardState {
 	/** `/gatec loop off`, and it never survives a session boundary. */
 	offForSession: boolean;
 	blocked: number;
+	/** Times the guard threw and let the call through instead. The human is told once, not per call. */
+	errors: number;
 	last?: { who: string; text: string; issued: number; at: number };
 }
 
 export function createLoopGuardState(): LoopGuardState {
-	return { actors: new Map(), offForSession: false, blocked: 0 };
+	return { actors: new Map(), offForSession: false, blocked: 0, errors: 0 };
 }
 
 export function resetLoopGuard(state: LoopGuardState): void {
 	state.actors.clear();
 	state.blocked = 0;
 	state.last = undefined;
+}
+
+/**
+ * Forget every answer, keep the counters: something outside the `tool_call` pipeline may have changed the
+ * world, and an answer held across that is a note that would tell the model something untrue. A shell the
+ * human ran themselves (`!` in the prompt, a `./regen.sh` between turns) is the case this exists for.
+ */
+export function noteWorldChanged(state: LoopGuardState): void {
+	for (const tracker of state.actors.values()) noteWrite(tracker);
 }
 
 /**
@@ -66,9 +77,14 @@ export function actorOf(event: ToolCallEvent): string {
 /**
  * Judge one call. Returns a block when the call is a repeat the context can already answer, and `undefined`
  * for everything else, including every call whose effect the guard cannot prove is a read.
+ *
+ * The ledger is updated even when `mayBlock` is false, and that is the whole point of the parameter: a guard
+ * that stops looking while it is switched off comes back to a session full of writes it never saw, and its
+ * first act on being re-enabled is to refuse a genuine question with "nothing since could change the answer".
+ * Watching costs a map entry; being wrong costs the model a file it cannot re-read.
  */
-export function observeCall(event: ToolCallEvent, config: LoopConfig, state: LoopGuardState): LoopNotice | undefined {
-	if (!config.enabled || state.offForSession) return undefined;
+export function observeCall(event: ToolCallEvent, config: LoopConfig, state: LoopGuardState, mayBlock = true): LoopNotice | undefined {
+	if (!config.enabled) return undefined;
 	const who = actorOf(event);
 	const tracker = trackerFor(state, who);
 	const input = (event.input ?? {}) as Record<string, unknown>;
@@ -78,7 +94,9 @@ export function observeCall(event: ToolCallEvent, config: LoopConfig, state: Loo
 	}
 	const key = callKey(event.toolName, input);
 	const verdict = countRead(tracker, key, event.toolCallId, config);
-	if (!verdict) return undefined;
+	const allowed = mayBlock && config.enabled && !state.offForSession;
+	if (!verdict || !allowed) return undefined;
+	markBlocked(tracker, key);
 	state.blocked++;
 	const text = displaySnippet(displayText(event.toolName, input), 90);
 	state.last = { who, text, issued: verdict.issued, at: Date.now() };
@@ -161,7 +179,7 @@ export function loopStatusLines(state: LoopGuardState, config: LoopConfig): stri
 	const off = state.offForSession ? " (off for this session: /gatec loop on puts it back)" : "";
 	const lines = [
 		`loop guard: ${config.enabled && !state.offForSession ? "on" : "off"}${off} · a re-ask runs ${config.maxRepeats}x while nothing changes, a clone asked back-to-back once, then it is answered from the context (${config.note} note)`,
-		`blocked this session: ${state.blocked} · actors tracked: ${state.actors.size} (${[...state.actors.entries()].map(([who, t]) => `${short(who)}:${t.calls.size} asked/${t.blocked} blocked`).join(", ") || "none yet"})`,
+		`blocked this session: ${state.blocked} · actors tracked: ${state.actors.size} (${[...state.actors.entries()].map(([who, t]) => `${short(who)}:${t.calls.size} asked/${t.blocked} blocked`).join(", ") || "none yet"})${state.errors ? ` · guard errors: ${state.errors} (calls let through)` : ""}`,
 		state.last ? `last blocked: ${state.last.issued}(x) ${state.last.text} [${short(state.last.who)}]` : "last blocked: nothing",
 	];
 	if (config.readOnlyCommands.length) lines.push(`declared read-only: ${config.readOnlyCommands.join(" · ")}`);

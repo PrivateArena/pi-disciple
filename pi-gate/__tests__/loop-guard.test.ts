@@ -15,8 +15,8 @@ import { gateDoc, makeFixture, writeGlobalConfig, type Fixture } from "./fixture
 import { DEFAULT_LOOP_CONFIG, mergeLoopConfigs, parseLoopConfig } from "../config-contract/loop-section.ts";
 import { callHead, classifyCall } from "../loop-guard/call-effect.ts";
 import { callKey, collapseSpacing } from "../loop-guard/call-identity.ts";
-import { countRead, createActorTracker, noteWrite } from "../loop-guard/repeat-tracker.ts";
-import { actorOf, createLoopGuardState, observeCall } from "../loop-guard/loop-guard.ts";
+import { countRead, createActorTracker, markBlocked, noteWrite } from "../loop-guard/repeat-tracker.ts";
+import { actorOf, createLoopGuardState, noteWorldChanged, observeCall } from "../loop-guard/loop-guard.ts";
 import { CHOICES } from "../prompt.ts";
 import type { LoopConfig } from "../config-contract/loop-section.ts";
 
@@ -57,8 +57,52 @@ describe("what a call does to the world", () => {
 		expect(effect("mcp__github__list_issues", {})).toBe("write");
 	});
 
-	it("asks the human's lists first, in both directions", () => {
-		const config: LoopConfig = { ...LOOP, readOnlyCommands: ["zcodegraph *"], mutatingCommands: ["sort *"] };
+	it("refuses to call a wrapper a reader, because its arguments are the real command", () => {
+		// `env` prints variables, which is why it was in the read list — and `env FOO=1 cargo build` runs a
+		// build through it. A guard that called that a read would refuse a child its second build.
+		expect(effect("bash", bash("env FOO=1 cargo build"))).toBe("write");
+		expect(effect("bash", bash("xargs rm < list"))).toBe("write");
+		expect(effect("bash", bash("watch -n 1 docker ps"))).toBe("write");
+		expect(effect("bash", bash("sudo systemctl restart app"))).toBe("write");
+		expect(effect("bash", bash("printenv HOME PATH 2>/dev/null | head -31"))).toBe("read");
+	});
+
+	it("reads the flag that turns a reader into a writer", () => {
+		expect(effect("bash", bash("date -s 2020-01-01 12:00"))).toBe("write");
+		expect(effect("bash", bash("date +%Y-%m-%d 2>/dev/null | head"))).toBe("read");
+		expect(effect("bash", bash("find . -name x -fprint hits.txt 2>/dev/null | head"))).toBe("write");
+		expect(effect("bash", bash("find . -name x | head 2>/dev/null"))).toBe("read");
+		// `--flag=value` is one token: matching `--output` exactly against a token list misses it.
+		expect(effect("bash", bash("sort --output=sorted.txt in.txt 2>/dev/null | head | wc -l 2>/dev/null | head"))).toBe("write");
+		expect(effect("bash", bash("sort --output=sorted.txt in.txt | head"))).toBe("write");
+		expect(effect("bash", bash("sort in.txt | head | wc -l 2>/dev/null"))).toBe("read");
+		expect(effect("bash", bash("git log --output=history.txt"))).toBe("write");
+	});
+
+	it("knows an input redirect reads a file and an output redirect makes one", () => {
+		expect(effect("bash", bash("wc -l < notes.md | head"))).toBe("read");
+		expect(effect("bash", bash("grep x <<< y 2>/dev/null | head"))).toBe("read");
+		expect(effect("bash", bash("cat a 2>/dev/null"))).toBe("read");
+		expect(effect("bash", bash("grep x notes.md > hits.txt 2>/dev/null"))).toBe("write");
+		// `/dev/null` makes no file, so a discard is still a read — the head decides, as ever.
+		expect(effect("bash", bash("head notes.md > /dev/null 2>&1 | head | wc -l 2>/dev/null"))).toBe("read");
+		expect(effect("bash", bash("head notes.md > dump.txt 2>&1 | head | wc -l 2>/dev/null"))).toBe("write");
+		// A quoted `>` is a grep pattern, not a redirect, and this is a raw-text scan. `write` is the honest
+		// answer to "cannot prove it": the call runs every time and only loses its claim on the next one.
+		expect(effect("bash", bash('grep -rn "a > b" f 2>/dev/null | head | wc -l 2>/dev/null'))).toBe("write");
+	});
+
+	it("matches a subcommand on its raw tokens, so a reader named by a flag is not dead policy", () => {
+		expect(effect("bash", bash("git config --get user.name 2>/dev/null | head"))).toBe("read");
+		expect(effect("bash", bash("git config --get-regexp ^zen 2>/dev/null | head"))).toBe("read");
+		expect(effect("bash", bash("git --no-pager log --oneline -3 2>/dev/null | head"))).toBe("read");
+		expect(effect("bash", bash("docker ps -a 2>/dev/null | head"))).toBe("read");
+		// The neighbours that write stay writes, because only a listed action matches the sequence.
+		expect(effect("bash", bash("git config --add remote.origin.url x 2>/dev/null | head"))).toBe("write");
+		expect(effect("bash", bash("git stash drop 2>/dev/null | head"))).toBe("write");
+	});
+
+	it("asks the human's lists first, in both directions", () => {		const config: LoopConfig = { ...LOOP, readOnlyCommands: ["zcodegraph *"], mutatingCommands: ["sort *"] };
 		expect(effect("bash", bash("zcodegraph -a files"), config)).toBe("read");
 		expect(effect("bash", bash("sort in.txt"), config)).toBe("write");
 		// A declared reader is still checked for the flags that turn it into a writer.
@@ -90,9 +134,21 @@ describe("the identity of a call", () => {
 		expect(callKey("bash", bash('grep "a  b" x'))).not.toBe(callKey("bash", bash('grep "a b" x')));
 	});
 
-	it("re-flows a command's layout but not a path's", () => {
-		expect(callKey("bash", bash("grep  x\ncrates/"))).toBe(callKey("bash", bash("grep x crates/")));
+	it("re-flows a command's layout but keeps a newline, because two heredoc bodies are two questions", () => {
+		expect(callKey("bash", bash("grep  x  crates/"))).toBe(callKey("bash", bash("grep x crates/")));
+		expect(callKey("bash", bash("cat <<EOF\na b\nc\nEOF"))).not.toBe(callKey("bash", bash("cat <<EOF\na\nb c\nEOF")));
+		// Folding a newline to a space once put two different `cat` heredocs on one key: a false block. The
+		// price of keeping them apart is a missed block for a command that differs only by where its lines
+		// break, and a missed block costs one execution.
+		expect(callKey("bash", bash("grep -rn x crates/"))).not.toBe(callKey("bash", bash("grep -rn x\ncrates/")));
 		expect(callKey("read", { path: "a  b.rs" })).not.toBe(callKey("read", { path: "a b.rs" }));
+	});
+
+	it("ignores a trailing semicolon the model typed and did not mean", () => {
+		expect(callKey("bash", bash("git status;"))).toBe(callKey("bash", bash("git status")));
+		expect(callKey("bash", bash("grep x f ; "))).toBe(callKey("bash", bash("grep x f")));
+		// Only a trailing one: `cd a; grep x` and `cd a` are not one question, and `;` mid-command stays.
+		expect(callKey("bash", bash("cd a; grep x f"))).not.toBe(callKey("bash", bash("cd a && grep x f")));
 	});
 });
 
@@ -105,7 +161,14 @@ describe("the ledger one actor keeps", () => {
 		expect(countRead(tracker, "k", "c2", LOOP)).toBeUndefined();
 		const third = countRead(tracker, "k", "c3", LOOP);
 		expect(third).toMatchObject({ ran: 2, issued: 3, ago: 1, backToBack: true, firstBlock: true });
+		// Counting a block and announcing it belong to the caller, so that a guard which is switched off can
+		// keep this ledger true without telling the human about calls it let through.
+		markBlocked(tracker, "k");
 		expect(countRead(tracker, "k", "c4", LOOP)).toMatchObject({ issued: 4, ran: 2, firstBlock: false });
+		markBlocked(tracker, "k");
+		countRead(tracker, "other", "y", LOOP);
+		countRead(tracker, "k", "c5", LOOP);
+		expect(countRead(tracker, "k", "c6", LOOP)?.firstBlock).toBe(false);
 	});
 
 	it("gives a clone asked with nothing in between the one run it can be answered from", () => {
@@ -114,6 +177,7 @@ describe("the ledger one actor keeps", () => {
 		const second = countRead(tracker, "k", "c2", LOOP);
 		// The allowance for this asking is 1, so `ran` stays at 1: the note the model reads says so.
 		expect(second).toMatchObject({ ran: 1, issued: 2, ago: 1, backToBack: true, firstBlock: true });
+		markBlocked(tracker, "k");
 		expect(countRead(tracker, "k", "c3", LOOP)).toMatchObject({ ran: 1, issued: 3, firstBlock: false });
 	});
 
@@ -239,6 +303,52 @@ describe("observeCall", () => {
 		expect(observeCall(child("c2"), LOOP, state)?.result.block).toBe(true);
 		expect(observeCall(call(GREP, "p1"), LOOP, state)).toBeUndefined();
 		expect(state.actors.size).toBe(2);
+	});
+});
+
+describe("a guard that was switched off, or that fails", () => {
+	const call = (command: string, callId: string): ToolCallEvent =>
+		({ type: "tool_call", toolCallId: callId, toolName: "bash", input: { command } }) as unknown as ToolCallEvent;
+	const GREP = "grep -rn x crates/ | head -200 | tail -100 | wc -l | head";
+
+	it("keeps watching while it may not block, so switching back on cannot bring a stale answer", () => {
+		const state = createLoopGuardState();
+		expect(observeCall(call(GREP, "c1"), LOOP, state)).toBeUndefined();
+		expect(observeCall(call(GREP, "c2"), LOOP, state)?.result.block).toBe(true);
+		// `/gatec off` while the human unsticks something, and a regenerating script runs in between. A guard
+		// that stopped looking here comes back with an answer it still believes, and refuses the file's new
+		// contents with "nothing since could change the answer" — a false note, the worst thing it can say.
+		expect(observeCall(call("zcodegraph -a files", "w1"), LOOP, state, false)).toBeUndefined();
+		// Back on, and the same question again: the write was seen, so this is a fresh question.
+		expect(observeCall(call(GREP, "c3"), LOOP, state, true)).toBeUndefined();
+		// And it is now the answer in the context, so the next asking is refused: watching while off did not
+		// quietly grant the question another life.
+		expect(observeCall(call(GREP, "c4"), LOOP, state, true)?.result.block).toBe(true);
+		expect(state.blocked).toBe(2);
+	});
+
+	it("drops every answer when the human runs a shell the guard never saw", () => {
+		const state = createLoopGuardState();
+		const poll = "ls -la target/debug/app | head";
+		expect(observeCall(call(poll, "p1"), LOOP, state)).toBeUndefined();
+		expect(observeCall(call(poll, "p2"), LOOP, state)?.result.block).toBe(true);
+		noteWorldChanged(state);
+		expect(observeCall(call(poll, "p3"), LOOP, state)).toBeUndefined();
+		// The counters survive: what the human asked about ("what has it blocked?") is not reset by a shell.
+		expect(state.blocked).toBe(1);
+	});
+
+	it("counts a call as answered when it was issued, not when it returned", () => {
+		// pi runs every `tool_call` handler of a batch before any of the batch executes, so when the second
+		// clone is refused the first has not returned yet in a parallel batch. The note is true by the time the
+		// model reads it, and the alternative — waiting for a result — would let all eight clones run before
+		// any answer existed, which is the bug. A child's calls really are sequential (`shims.ts`), so for the
+		// actor this guard was written for the count is exact.
+		const state = createLoopGuardState();
+		const first = observeCall(call(GREP, "c1"), LOOP, state);
+		const second = observeCall(call(GREP, "c2"), LOOP, state);
+		expect(first).toBeUndefined();
+		expect(second?.result.block).toBe(true);
 	});
 });
 
@@ -399,6 +509,39 @@ describe("the guard in the pipeline", () => {
 		expect(await stub.emit("tool_call", stubCtx(), callEvent(command, "c1"))).toBeUndefined();
 		const second = (await stub.emit("tool_call", stubCtx(), callEvent(command, "c2"))) as { reason?: string };
 		expect(second.reason).toContain("Duplicate call blocked");
+	});
+
+	it("a shell the human ran themselves retires every answer it held", async () => {
+		const stub = await boot({});
+		const poll = "ls -la target/debug/app | head -100 | tail -50 | wc -l | head";
+		expect(await stub.emit("tool_call", stubCtx(), callEvent(poll, "p1"))).toBeUndefined();
+		expect(((await stub.emit("tool_call", stubCtx(), callEvent(poll, "p2"))) as { block?: boolean }).block).toBe(true);
+		// `! ./build.sh` between turns: the binary exists now, and the guard has never seen the write.
+		await stub.emit("user_bash", stubCtx(), { type: "user_bash", command: "./build.sh" });
+		expect(await stub.emit("tool_call", stubCtx(), callEvent(poll, "p3"))).toBeUndefined();
+	});
+
+	it("a guard that throws lets the call through and complains once", async () => {
+		const stub = await boot({});
+		const hostile = () =>
+			({
+				type: "tool_call",
+				toolCallId: "h",
+				toolName: "bash",
+				// Whatever the guard reads of the input, it throws. `emitToolCall` has no per-handler catch, so
+				// without the try/catch in index.ts this reaches the model as an engine error instead of a call.
+				input: new Proxy({}, { get() { throw new Error("hostile input"); } }),
+			}) as unknown as ToolCallEvent;
+		for (const _run of [0, 1]) {
+			try {
+				const out = (await stub.emit("tool_call", stubCtx(), hostile())) as { block?: boolean; reason?: string } | undefined;
+				expect(out?.reason ?? "").not.toContain("Duplicate:");
+			} catch {
+				/* the pipeline after the guard has its own failure policy; this test is about the guard's */
+			}
+		}
+		const complaints = stub.notices.filter((line) => line.includes("loop guard failed"));
+		expect(complaints).toHaveLength(1);
 	});
 
 	it("gate.loop.enabled false puts the pipeline back in charge of the same call", async () => {

@@ -100,9 +100,8 @@ export function countRead(tracker: ActorTracker, key: string, callId: string, co
 	// the model went and looked at something else keeps its full `maxRepeats`.
 	const allowance = backToBack ? 1 : config.maxRepeats;
 	if (seen.ran >= allowance) {
-		tracker.blocked++;
-		const firstBlock = !seen.noticed;
-		seen.noticed = true;
+		// Counting and announcing are the caller's: a guard that is switched off still keeps this ledger
+		// accurate, but it is not blocking anything, so nothing is counted as blocked and no notice is spent.
 		return {
 			issued: seen.issued,
 			ran: seen.ran,
@@ -110,12 +109,19 @@ export function countRead(tracker: ActorTracker, key: string, callId: string, co
 			backToBack,
 			firstCallId: seen.firstCallId,
 			lastCallId: seen.lastCallId,
-			firstBlock,
+			firstBlock: !seen.noticed,
 		};
 	}
 	seen.ran++;
 	seen.noticed = false;
 	return undefined;
+}
+
+/** The caller really did block this question, so the human gets told about this one and not about the next. */
+export function markBlocked(tracker: ActorTracker, key: string): void {
+	tracker.blocked++;
+	const entry = tracker.calls.get(key);
+	if (entry) entry.noticed = true;
 }
 
 /** A write (or anything that could be one): every earlier answer is now potentially stale, so none of it counts. */
