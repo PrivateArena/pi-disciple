@@ -98,6 +98,13 @@ describe("/subagentc config view", () => {
 		expect(view).toContain("paid on every turn a child takes");
 	});
 
+	it("prints the call budget the config set, and says it is not the turn budget", () => {
+		const view = buildConfigView(input({ limits: { ...DEFAULT_LIMITS, maxCalls: 900, maxTurns: 30 } }));
+		expect(view).toContain("900 per child");
+		// pi's record bound stays named separately, so the configured number is never mistaken for it.
+		expect(view).toContain("Past 256 calls pi truncates");
+	});
+
 	it("states the deadline model: ceiling, settle, and a report that is never cut", () => {
 		const view = buildConfigView(input());
 		expect(view).toContain("at the role's minutes the child is told to conclude; 60s later the ceiling fires");

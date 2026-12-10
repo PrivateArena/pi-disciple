@@ -333,6 +333,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 					model: childRequest.model,
 					thinkingLevel: childLevel,
 					tools: shims,
+					maxCalls: limits.maxCalls,
 					sessionDir: ctx.sessionManager.getSessionDir(),
 					signal: controller.signal,
 					onCeiling,

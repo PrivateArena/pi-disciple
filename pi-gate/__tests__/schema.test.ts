@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GATE_CONFIG, DEFAULT_LOOP_CONFIG, DEFAULT_SUBAGENT_LIMITS, EXTEND_TURNS_CEILING, flattenPermission, mergeLoopConfigs, parseGateConfig, parseLoopConfig, parseSubagentConfig, ROLE_TIMEOUT_CEILING_MINUTES, ROLE_TURNS_CEILING } from "../schema.ts";
+import { DEFAULT_GATE_CONFIG, DEFAULT_LOOP_CONFIG, DEFAULT_SUBAGENT_LIMITS, EXTEND_TURNS_CEILING, flattenPermission, MAX_CALLS_CEILING, mergeLoopConfigs, parseGateConfig, parseLoopConfig, parseSubagentConfig, PI_NESTED_CALL_RECORD_LIMIT, ROLE_TIMEOUT_CEILING_MINUTES, ROLE_TURNS_CEILING } from "../schema.ts";
 import { applyRoleConfig, ROLES } from "../../pi-subagent/roles.ts";
 
 describe("parseGateConfig", () => {
@@ -44,6 +44,23 @@ describe("parseSubagentConfig", () => {
 		const parsed = parseSubagentConfig({ maxTurns: 5, timeoutMinutes: -1, maxResultBytes: 1000.9, keepTranscripts: "20" }, "test");
 		expect(parsed.limits).toEqual({ maxTurns: 5, maxResultBytes: 1000 });
 		expect(parsed.errors).toHaveLength(2);
+	});
+
+	it("parses the call budget, and caps a value too big to be anything but a typo", () => {
+		expect(parseSubagentConfig({ maxCalls: 900 }, "test").limits).toEqual({ maxCalls: 900 });
+		const capped = parseSubagentConfig({ maxCalls: 50_000 }, "test");
+		expect(capped.limits.maxCalls).toBe(MAX_CALLS_CEILING);
+		expect(capped.errors.join(" ")).toContain(`subagent.maxCalls is capped at ${MAX_CALLS_CEILING}`);
+		const refused = parseSubagentConfig({ maxCalls: 0 }, "test");
+		expect(refused.limits.maxCalls).toBeUndefined();
+		expect(refused.errors.join(" ")).toContain("subagent.maxCalls must be a positive number");
+	});
+
+	it("ships a call budget equal to pi's own record bound", () => {
+		// The default is not a number this extension invented: it is where pi starts dropping the parent's
+		// record of a child's calls, so a shipped run never produces evidence nobody keeps.
+		expect(DEFAULT_SUBAGENT_LIMITS.maxCalls).toBe(PI_NESTED_CALL_RECORD_LIMIT);
+		expect(PI_NESTED_CALL_RECORD_LIMIT).toBe(256);
 	});
 
 	it("parses a model pin and rejects a non-string one", () => {

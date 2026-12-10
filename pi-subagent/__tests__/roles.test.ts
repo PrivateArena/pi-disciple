@@ -61,10 +61,12 @@ describe("roles", () => {
 		expect(ROLE_ORDER).toEqual(["explore", "general-purpose", "review"]);
 	});
 
-	it("stays under the nested-call ceiling (FM-13)", () => {
+	it("stays under the shipped call ceiling (FM-13)", () => {
+		// The shipped role budgets are sized so the *turn* ceiling binds first at a sane call rate: 5 calls a
+		// response times the role's turns must not reach subagent.maxCalls. Not a law for a human's config —
+		// a role raised to 900 extended turns is a deliberate choice, and the key is theirs to raise too.
 		for (const role of ROLE_ORDER.map((name) => ROLES[name])) {
-			// maxTurns x max parallel calls per turn must stay clear of 256.
-			expect(role.maxTurns * 5).toBeLessThanOrEqual(256);
+			expect(role.maxTurns * 5).toBeLessThanOrEqual(DEFAULT_SUBAGENT_LIMITS.maxCalls);
 			expect(role.maxTurns).toBeLessThanOrEqual(DEFAULT_SUBAGENT_LIMITS.maxTurns * 2);
 		}
 	});

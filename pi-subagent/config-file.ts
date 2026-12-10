@@ -17,6 +17,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { applyRoleConfig, canonicalRole, DEFAULT_ROLE_NAME, type AppliedRoleConfig, type RoleTable } from "./roles.ts";
 import { offeredSteps, resolveExtensionSteps } from "./ceiling.ts";
 import type { ExtendOption, RoleConfigMap, SubagentLimits, SubagentToolPrompt } from "../pi-gate/schema.ts";
+import { PI_NESTED_CALL_RECORD_LIMIT } from "../pi-gate/schema.ts";
 import { readModelValue } from "./config-contract/model-pin.ts";
 import { isRoleId, normaliseRoleId } from "./config-contract/role-names.ts";
 import { readRoles } from "./config-contract/roles-table.ts";
@@ -49,6 +50,7 @@ export const DEFAULT_LIMITS: SubagentLimits = {
 	maxTurns: 30,
 	timeoutMinutes: 20,
 	maxResultBytes: 65536,
+	maxCalls: PI_NESTED_CALL_RECORD_LIMIT,
 	keepTranscripts: 20,
 	askToExtend: true,
 	requireFinalReport: true,
@@ -75,7 +77,7 @@ export interface LoadedLimits {
 	errors: string[];
 }
 
-const KEYS: readonly (keyof SubagentLimits)[] = ["maxTurns", "timeoutMinutes", "maxResultBytes", "keepTranscripts"];
+const KEYS: readonly (keyof SubagentLimits)[] = ["maxTurns", "timeoutMinutes", "maxResultBytes", "maxCalls", "keepTranscripts"];
 
 /**
  * `subagent.reportPromptTemplate` in either spelling — one string, or a list of them — as the one shape the rest of

@@ -14,7 +14,8 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { childThinkingLevel } from "./model-override.ts";
 import type { ChildModelResolution } from "./model-override.ts";
-import { FORBIDDEN_CHILD_TOOLS, NESTED_CALL_CEILING } from "./shims.ts";
+import { FORBIDDEN_CHILD_TOOLS } from "./shims.ts";
+import { PI_NESTED_CALL_RECORD_LIMIT } from "../pi-gate/schema.ts";
 import { effectiveBudget, ROLES, type Role, type RoleTable } from "./roles.ts";
 import { samplingLabel } from "./sampling.ts";
 import { CEILING_OFFER_HOLD_MS, HARD_SETTLE_MS, REPORT_GRACE_MS } from "./budget/ceiling-clock.ts";
@@ -185,6 +186,10 @@ function limitsSection(input: ConfigViewInput): string[] {
 		["timeoutMinutes", `${limits.timeoutMinutes} (a ceiling: a role gets min(role.timeoutMinutes, this))`],
 		["maxResultBytes", `${limits.maxResultBytes} (${formatBytes(limits.maxResultBytes)}) — the report comes back whole up to this; beyond it the head is sent and the full report is written next to the transcript as <id>.report.md`],
 		[
+			"maxCalls",
+			`${limits.maxCalls} per child — a second budget, not the turn budget in other units: one response is one turn however many calls it issues. Whichever runs out first stops the run, so at ${limits.maxTurns} turns this one binds from ${Math.ceil(limits.maxCalls / Math.max(limits.maxTurns, 1))} calls a response upward. Past ${PI_NESTED_CALL_RECORD_LIMIT} calls pi truncates the parent's record of what the child did and marks it incomplete; the card, the report and the counters keep counting.`,
+		],
+		[
 			"requireFinalReport",
 			limits.requireFinalReport
 				? `yes — a child that ends without a report (cut off mid-turn, or a tool call written as text) gets one tool-less turn to write it, up to ${FINAL_REPORT_GRACE_MS / 60_000} min`
@@ -307,7 +312,7 @@ function requestLine(role: Role, model: Model<Api> | undefined): string | undefi
 function runtimeSection(input: ConfigViewInput): string[] {
 	return [
 		`transcripts: ${childSessionDir(input.sessionDir)} · keeps the newest ${input.limits.keepTranscripts} per role dir`,
-		`nested calls: ${NESTED_CALL_CEILING} per child (further calls are rejected) · forbidden in children: ${FORBIDDEN_CHILD_TOOLS.join(", ")}`,
+		`nested calls: ${input.limits.maxCalls} per child, from subagent.maxCalls (further calls are rejected; pi keeps the parent's record of the first ${PI_NESTED_CALL_RECORD_LIMIT}) · forbidden in children: ${FORBIDDEN_CHILD_TOOLS.join(", ")}`,
 		`one child at a time: a second subagent call fails while one runs (globalThis guard, run.ts)`,
 		`delegation prompt: ${input.limits.delegationPrompt ? "on — a <delegation> system prompt section states when to hand work to a child (subagent.delegationPrompt)" : "off — subagent.delegationPrompt: false"}`,
 		`budget extension: ${input.limits.askToExtend ? `on — a spent budget asks the human once per run (${extensionLadder(input.limits)}), or grants the session's remembered rung without asking` : "off — subagent.askToExtend: false"}`,

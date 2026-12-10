@@ -214,6 +214,21 @@ export function parseDisableExtendTurns(raw: unknown, where: string, errors: str
 	return out.length ? out : undefined;
 }
 
+/**
+ * How many nested calls pi keeps as evidence on the parent's tool result (`NESTED_CALL_LIMITS.maxCalls` in
+ * `core/nested-tool-calls.js`): past it pi drops the records and marks the list `complete: false`. It is a
+ * bound on the *record*, not on the run — nothing in pi stops a child at 257 calls — and it is the shipped
+ * default of {@link SubagentLimits.maxCalls} so a child never works past the point where its own trail goes
+ * silent in the parent's transcript.
+ *
+ * It is written down here because it cannot be read from pi: the package exports its root and `rpc-entry`
+ * only, and the root does not re-export the recorder. One place, one name; `subagent.maxCalls` overrides it.
+ */
+export const PI_NESTED_CALL_RECORD_LIMIT = 256;
+
+/** The largest `subagent.maxCalls` a config may name: past it, the turn and minute budgets are the real limit. */
+export const MAX_CALLS_CEILING = 10_000;
+
 export interface SubagentLimits {
 	/** Master switch for the `subagent` tool (`subagent.enabled`). */
 	enabled: boolean;
@@ -227,6 +242,20 @@ export interface SubagentLimits {
 	 * legitimately ask for — the fallback costs a file read, and re-reading the transcript costs more.
 	 */
 	maxResultBytes: number;
+	/**
+	 * How many tool calls one child run may make (`subagent.maxCalls`) before it is steered to conclude and
+	 * exits `callLimit`.
+	 *
+	 * This is not the turn budget in other units. A turn is one response and may carry eight calls, so the two
+	 * ceilings measure different failures: turns bound a child that wanders, calls bound a child that repeats
+	 * itself *within* responses — the run that started the loop guard spent 13 turns and 104 calls. Because
+	 * they are different units, a long grant is not a big one: 930 approved turns still stop dead at 256 calls
+	 * if this stays at its default, which is why the key exists and why `/subagentc` prints both ceilings.
+	 *
+	 * Raising it past {@link PI_NESTED_CALL_RECORD_LIMIT} costs only evidence: pi truncates the parent's
+	 * `nestedCalls` record and marks it incomplete, while the child's card, report and counters keep counting.
+	 */
+	maxCalls: number;
 	keepTranscripts: number;
 	/**
 	 * Pin the child's model: `provider/id` (pi's CLI form), `provider:id`, or a bare `id`.
@@ -314,6 +343,7 @@ export const DEFAULT_SUBAGENT_LIMITS: SubagentLimits = {
 	maxTurns: 30,
 	timeoutMinutes: 20,
 	maxResultBytes: 65536,
+	maxCalls: PI_NESTED_CALL_RECORD_LIMIT,
 	keepTranscripts: 20,
 	askToExtend: true,
 	requireFinalReport: true,
@@ -325,7 +355,10 @@ export interface ParsedSubagentConfig {
 	errors: string[];
 }
 
-const SUBAGENT_NUMBER_KEYS = ["maxTurns", "timeoutMinutes", "maxResultBytes", "keepTranscripts"] as const satisfies readonly (keyof SubagentLimits)[];
+const SUBAGENT_NUMBER_KEYS = ["maxTurns", "timeoutMinutes", "maxResultBytes", "maxCalls", "keepTranscripts"] as const satisfies readonly (keyof SubagentLimits)[];
+
+/** Keys whose value is capped rather than refused: a config that asks for more is scaled to what works. */
+const SUBAGENT_NUMBER_CEILINGS: Partial<Record<keyof SubagentLimits, number>> = { maxCalls: MAX_CALLS_CEILING };
 
 const SUBAGENT_ROLE_WORDS: readonly SubagentRoleName[] = ["explore", "general-purpose", "review"];
 
@@ -435,6 +468,12 @@ export function parseSubagentConfig(raw: unknown, where = "config"): ParsedSubag
 		if (value === undefined) continue;
 		if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
 			errors.push(`${where}: subagent.${key} must be a positive number, ignored`);
+			continue;
+		}
+		const ceiling = SUBAGENT_NUMBER_CEILINGS[key];
+		if (ceiling !== undefined && value > ceiling) {
+			errors.push(`${where}: subagent.${key} is capped at ${ceiling}, using that`);
+			limits[key] = ceiling;
 			continue;
 		}
 		limits[key] = Math.floor(value);

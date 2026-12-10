@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Role } from "./roles.ts";
 import { buildChildSystemPrompt, CHILD_TASK_WRAPPER } from "./prompt.ts";
-import { NESTED_CALL_CEILING } from "./shims.ts";
+import { PI_NESTED_CALL_RECORD_LIMIT } from "../pi-gate/schema.ts";
 import { childSessionDir } from "./transcript/paths.ts";
 import type { ReportPrompt } from "./report-prompt.ts";
 import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
@@ -142,6 +142,14 @@ export interface ChildResult {
 
 export interface ChildRunInput {
 	role: Role;
+	/**
+	 * How many tool calls this run may make (`subagent.maxCalls`, passed in by `index.ts` from the loaded
+	 * limits). A separate budget from the role's `maxTurns` because it counts a different thing: a response is
+	 * one turn however many calls it issues, so this is the ceiling that catches a child repeating itself
+	 * eight ways per response. The fallback exists for callers that pass no limits at all (tests, a future
+	 * caller); the shipped value comes from config and is documented in `config.json`.
+	 */
+	maxCalls?: number;
 	task: string;
 	cwd: string;
 	agentDir: string;
@@ -264,6 +272,8 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 
 	let turns = 0;
 	let toolCalls = 0;
+	// Read once, from config: this ceiling is a budget the human sets, not a constant of the harness.
+	const maxCalls = input.maxCalls ?? PI_NESTED_CALL_RECORD_LIMIT;
 	let lastTool: string | undefined;
 	let exit: Exit = "done";
 	let errorText: string | undefined;
@@ -437,9 +447,9 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 				runningTools.add(event.toolCallId);
 				lastTool = event.toolName;
 				log.line("tool_start", { toolCallId: event.toolCallId, toolName: event.toolName });
-				if (toolCalls >= NESTED_CALL_CEILING) {
+				if (toolCalls >= maxCalls) {
 					exit = pickEarlier(exit, "callLimit");
-					steerForEnd("The nested tool-call record limit was reached");
+					steerForEnd(`The ${maxCalls}-call budget of this run is reached. Summarise your findings now, in the final message, with no more tool calls.`);
 				}
 				emit();
 				break;

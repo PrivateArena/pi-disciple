@@ -266,6 +266,28 @@ describe("runChild", () => {
 		expect(result.turns).toBe(2);
 	});
 
+	it("stops at the call budget the config set, and says which one it was", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const run = runChild({
+			...input({ hardSlackMs: 60_000 }),
+			maxCalls: 3,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		for (const id of ["a", "b", "c", "d"]) {
+			spy.emit?.({ type: "tool_execution_start", toolCallId: id, toolName: "bash", args: {} });
+			spy.emit?.({ type: "tool_execution_end", toolCallId: id, toolName: "bash", result: {}, isError: false });
+		}
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		// The number in the steer is the configured one, so a child told to conclude knows what it ran out of:
+		// the old text blamed "the nested tool-call record limit", which is pi's record bound, not this budget.
+		expect(spy.steers.join(" ")).toContain("The 3-call budget of this run is reached");
+		spy.release?.();
+		const result = await run;
+		expect(result.exit).toBe("callLimit");
+		expect(result.toolCalls).toBe(4);
+	});
+
 	it("counts tool calls and turns for the progress line", async () => {
 		const spy: Spy = { disposed: false, aborted: false, steers: [] };
 		const progress: number[] = [];

@@ -18,15 +18,9 @@ export interface ShimHost {
 	/** Id of the parent's `subagent` tool call; nested calls get `<this>/<n>`. */
 	parentCallId: string;
 	executeTool: ExtensionToolContext["executeTool"];
-	/** Observes every nested call for progress reporting and the 256-call ceiling. */
+	/** Observes every nested call for progress reporting and the call ceiling (`subagent.maxCalls`). */
 	onNestedCall?: (toolName: string) => void;
 }
-
-/**
- * pi records at most this many nested calls per model-issued call (`NESTED_CALL_LIMITS.maxCalls`);
- * beyond it the record is dropped, so the child is told to conclude instead of looping blindly (FM-13).
- */
-export const NESTED_CALL_CEILING = 256;
 
 /** One tail promise per child run: every nested call is dequeued strictly in order (FM-4). */
 export function createQueue(): <T>(fn: () => Promise<T>) => Promise<T> {

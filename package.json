@@ -1,6 +1,6 @@
 {
   "name": "pi-sub-gate",
-  "version": "2.3.3",
+  "version": "2.3.4",
   "private": true,
   "description": "pi-gate (multi-scope permission gate) and pi-subagent (single blocking delegation tool) for pi",
   "type": "module",

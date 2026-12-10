@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
 import type { AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
-import { buildShims, createQueue, FORBIDDEN_CHILD_TOOLS, isDeniedByLimit, NESTED_CALL_CEILING } from "../shims.ts";
+import { buildShims, createQueue, FORBIDDEN_CHILD_TOOLS, isDeniedByLimit } from "../shims.ts";
 import { ROLES, applyRoleConfig } from "../roles.ts";
 import type { ShimHost } from "../shims.ts";
 
@@ -82,14 +82,13 @@ describe("buildShims", () => {
 		expect((result.content[0] as { text?: string })?.text).toMatch(/\[gate\] Blocked by the user/);
 	});
 
-	it("counts nested calls for the 256 ceiling", async () => {
+	it("counts every nested call it forwards, for the caller's ceiling", async () => {
 		const seen: string[] = [];
 		const host: ShimHost = { parentCallId: "P", executeTool: async () => outcome("ok"), onNestedCall: (name) => seen.push(name) };
 		const shims = buildShims(parentTools, ROLES.explore, host);
 		await shims[0]!.execute("c", {}, undefined, undefined, {} as never);
 		await shims[1]!.execute("c", {}, undefined, undefined, {} as never);
 		expect(seen).toEqual(["read", "bash"]);
-		expect(NESTED_CALL_CEILING).toBe(256);
 	});
 });
 
