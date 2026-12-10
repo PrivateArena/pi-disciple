@@ -8,6 +8,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { type Action, type GrantRule, type HardDenyRule, type PermissionEntry, SCOPE_PRECEDENCE, type Scope, isAction } from "../config-contract/action-vocabulary.ts";
 import { DEFAULT_GATE_CONFIG, type GateConfig, type PartialGateConfig, flattenPermission, parseGateConfig } from "../config-contract/gate-section.ts";
 import { type GuardConfig, mergeGuardConfigs } from "../config-contract/guard-section.ts";
+import { type LoopConfig, mergeLoopConfigs } from "../config-contract/loop-section.ts";
 import { configFileMtime, getGlobalConfigFile, getProjectConfigFile, isMissingFileRead, readConfigFile } from "../config-file.ts";
 import { protectedPathGlobs } from "../pattern/protected-locations.ts";
 import { type Policy, type Rule, isLocationSurface, isNetworkSurface } from "./call-decision.ts";
@@ -56,6 +57,8 @@ function buildPolicy(o: {
 	 * concatenated, because an extra detector is an addition and not a rival.
 	 */
 	const guardFiles: Partial<GuardConfig>[] = [];
+	/** The same for `gate.loop`: one block per file that wrote one, lowest precedence first. */
+	const loopFiles: Partial<LoopConfig>[] = [];
 	let degraded = false;
 	let globalConfig: PartialGateConfig = {};
 
@@ -80,6 +83,7 @@ function buildPolicy(o: {
 		// file blocks, and a project file may add to it but never remove a global one (plan step C2).
 		hardDeny.push(...parsed.hardDeny);
 		if (parsed.config.guard) guardFiles.push(parsed.config.guard);
+		if (parsed.config.loop) loopFiles.push(parsed.config.loop);
 		if (parsed.grants.project.length) {
 			if (scope === "global") {
 				invalidScopes.push("grants.project");
@@ -135,6 +139,7 @@ function buildPolicy(o: {
 			// read when the cwd is trusted), and the effective list is what `/gatec status` has to show.
 			hardDeny,
 			guard: mergeGuardConfigs(guardFiles),
+			loop: mergeLoopConfigs(loopFiles),
 		},
 		defaultAction,
 		degraded,

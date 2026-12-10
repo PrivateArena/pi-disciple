@@ -13,6 +13,7 @@
 
 export * from "./config-contract/action-vocabulary.ts";
 export * from "./config-contract/guard-section.ts";
+export * from "./config-contract/loop-section.ts";
 export * from "./config-contract/gate-section.ts";
 export * from "./config-contract/role-vocabulary.ts";
 export * from "./config-contract/sampling-vocabulary.ts";

@@ -4,12 +4,13 @@
 
 ## Purpose
 
-Two independent **pi** (coding-agent harness) extensions built to the plan in `.scratch/ARCHITECTURE_PLAN_pi-sub-gate.md`, shipped from one repo and loaded together by `package.json → pi.extensions`. `pi-gate/` is a multi-scope permission gate: it turns every `tool_call` into a policy `Decision` (path / command / network facts → layered rules → dialog) and additionally runs an *output guard* that catches a model writing a tool call as text instead of making it. `pi-subagent/` adds one blocking `subagent(role, task)` tool that runs a child `AgentSession` in-process with zero extensions, a role table, wall-clock/turn ceilings with a human "extend?" dialog, and a report spilled to a transcript file. Language stack: TypeScript only (130 `.ts`, strict, `noEmit`, run directly by pi), plus 9 hand-run `.mjs` live probes in `verification/` and one Python analysis helper.
+Two independent **pi** (coding-agent harness) extensions built to the plan in `.scratch/ARCHITECTURE_PLAN_pi-sub-gate.md`, shipped from one repo and loaded together by `package.json → pi.extensions`. `pi-gate/` is a multi-scope permission gate: it turns every `tool_call` into a policy `Decision` (path / command / network facts → layered rules → dialog) and additionally runs an *output guard* that catches a model writing a tool call as text instead of making it. `pi-subagent/` adds one blocking `subagent(role, task)` tool that runs a child `AgentSession` in-process with zero extensions, a role table, wall-clock/turn ceilings with a human "extend?" dialog, and a report spilled to a transcript file. Language stack: TypeScript only (134 `.ts`, strict, `noEmit`, run directly by pi), plus 11 hand-run `.mjs` live probes in `verification/` and one Python analysis helper.
 
 ## Architecture
 
 ```
 pi harness events ──> pi-gate/index.ts ──> handle.ts ──> inspect(extract Facts) ──> fact-evaluation(evaluate)
+tool_call ───────────> pi-gate/index.ts ──> loop-guard/ (identity · effect · ledger) ──> block a duplicate read
 turn_end ───────────> output-guard/turn-end-pipeline ──> detection ──> detectors/* ──> reminder message
 grant accepted ─────> grants.ts (session array | file write, locked) ──> policy-loading re-read
 pi.registerTool(subagent) ──> run.ts ──> child.ts (AgentSession + shims) ──> ceiling-clock ──> ceiling dialog (run menu \| session menu)
@@ -25,7 +26,8 @@ pi-disciple/
   pi-gate/
     index.ts  handle.ts  inspect.ts  network.ts  prompt.ts  grants.ts  log.ts  config-file.ts  ordered-unique.ts
     schema.ts  match.ts  policy.ts  guard.ts        facades: re-export the sub-packages, no logic
-    config-contract/        parsed config sections + shared vocabularies (7 files)
+    config-contract/        parsed config sections + shared vocabularies (8 files)
+    loop-guard/             the duplicate-call guard: call identity, effect, per-actor ledger (4 files)
     pattern/                regex / glob / path / shell-segmentation primitives (8 files)
     policy-resolution/      Rule/Policy/Decision types, loading, evaluation, grant offers (6 files)
     output-guard/           turn_end malformed-call detection + detectors/ (12 files)
@@ -40,7 +42,7 @@ pi-disciple/
   test/          `temp-sandbox.ts` (the one place a test makes a folder on disk), `sandbox-folders.ts` (where they live, how a stale one is recognised), `sandbox-teardown.ts` (the run's last word), `temp-sandbox.test.ts` (the guard)
 ```
 
-Scopes: `pi-gate` 60 files (13 root, 34 subsystem, 13 tests), `pi-subagent` 64 (27 root, 17 subsystem, 20 tests), other 1. `pi-subagent` is now over the 60 mark, so it is the first candidate for its own overview file.
+Scopes: `pi-gate` 66 files (13 root, 39 subsystem, 14 tests), `pi-subagent` 64 (27 root, 17 subsystem, 20 tests), other 1. Both are over the 60 mark, so both are candidates for their own overview file.
 
 ## Component Roles
 
@@ -75,8 +77,13 @@ Scopes: `pi-gate` 60 files (13 root, 34 subsystem, 13 tests), `pi-subagent` 64 (
 | pi-gate/pattern/glob.ts | `*`/`**` matching plus `~` expansion; the leaf every matcher bottoms out in. | ~66 | `wildcardMatch(pattern, value): boolean`; `expandHome(p): string` |
 | pi-gate/pattern/compound-patterns.ts | Chained (`&&`, `;`) patterns matched segment by segment. | ~45 | `compoundPatternParts(pattern): string[] \| undefined`; `matchesSegmentPattern(patternSegments, segments): boolean` |
 | pi-gate/pattern/rule-shape.ts | What a rule's text says about it (exact vs. scoped). | ~25 | `isExactRule(rule: {pattern}, value): boolean`; `isScopedRule(rule?: {surface, pattern}): boolean` |
+| pi-gate/loop-guard/loop-guard.ts | The `tool_call` seam of the loop guard: one actor ledger per session and per child run, and the note a blocked duplicate is answered with. | ~150 | `createLoopGuardState(): LoopGuardState`; `observeCall(event, config: LoopConfig, state): LoopNotice \| undefined`; `actorOf(event): string`; `resetLoopGuard(state): void`; `loopStatusLines(state, config): string[]`; `ACTOR_LIMIT` |
+| pi-gate/loop-guard/call-effect.ts | Can this call change the world? The only question answered before a repeat may be answered from memory. | ~150 | `classifyCall(toolName, input, config): "read" \| "write"`; `isReadOnlySegment(seg, config): boolean`; `callHead(toolName, input): string`; `READ_ONLY_TOOLS`, `READ_ONLY_COMMANDS`, `READ_ONLY_SUBCOMMANDS` |
+| pi-gate/loop-guard/call-identity.ts | The key one call is filed under: sorted argument tree, shell spacing re-flowed outside quotes only. | ~55 | `callKey(toolName, input): string`; `collapseSpacing(command): string` |
+| pi-gate/loop-guard/repeat-tracker.ts | What one actor has already asked since the last write, and whether this asking is the one to block. | ~110 | `createActorTracker(): ActorTracker`; `countRead(tracker, key, callId, config): RepeatVerdict \| undefined`; `noteWrite(tracker): void`; `CALLS_PER_ACTOR` |
 | pi-gate/config-contract/action-vocabulary.ts | The 3-value action alphabet shared by both extensions. | ~76 | `type Action = "allow"\|"ask"\|"deny"`; `type Scope`; `interface PermissionEntry`, `GrantRule`, `HardDenyRule`; `mostRestrictive(a, b): Action`; `isRecord(v): v is Record<string,unknown>` |
 | pi-gate/config-contract/gate-section.ts | Parse/flatten the `gate` section: permission, hardDeny, grants. | ~226 | `parseGateConfig(raw, where): ParsedGateConfig`; `flattenPermission(permission): PermissionEntry[]`; `parseHardDenyList(raw, where, errors): HardDenyRule[]`; `parseGrantList(raw, where, errors): GrantRule[]` |
+| pi-gate/config-contract/loop-section.ts | Parse/deep-merge the `gate.loop` section (the loop guard's knobs). | ~130 | `interface LoopConfig`; `DEFAULT_LOOP_CONFIG`; `parseLoopConfig(raw, where, errors): Partial<LoopConfig>`; `mergeLoopConfigs(files): LoopConfig`; `LOOP_WINDOW_LIMIT` |
 | pi-gate/config-contract/guard-section.ts | Parse/deep-merge the `gate.guard` section. | ~215 | `parseGuardConfig(raw, where, errors): Partial<GuardConfig>`; `mergeGuardConfigs(files): GuardConfig`; `type GuardAction = "off"\|"notify"\|"remind"` |
 | pi-gate/config-contract/subagent-section.ts | Parse the `subagent` section: limits, model pin, role table, tool declaration text, extension ladder. | ~420 | `parseSubagentConfig(raw, where?): ParsedSubagentConfig`; `parseRolesConfig(raw, where, errors): RoleConfigMap \| undefined`; `parseToolPromptConfig(raw, where, errors): SubagentToolPrompt \| undefined`; `parseExtendOptions(raw, where, errors): ExtendOption[] \| undefined`; `parseDisableExtendTurns(raw, where, errors): number[] \| undefined`; `parseModelValue(value): ModelValue`; `MAX_EXTEND_OPTIONS`; `EXTEND_TURNS_CEILING`; `SUBAGENT_TOOL_PROMPT_TOKENS` |
 | pi-gate/config-contract/role-vocabulary.ts | Role names/ids, thinking-level words, the `RoleConfig` shape. | ~80 | `type SubagentRoleName = "explore"\|"general-purpose"\|"review"`; `interface RoleConfig`; `type RoleConfigMap`; `isThinkingLevelWord(v): v is ThinkingLevelWord`; `foldRoleId(value): string` |
@@ -146,12 +153,13 @@ Scopes: `pi-gate` 60 files (13 root, 34 subsystem, 13 tests), `pi-subagent` 64 (
 | File / Module | Role | LOC | Key Exports |
 |---|---|---|---|
 | package.json | Workspace root: `pi.extensions`, peer deps on the pi runtime, vitest/tsc scripts; ships the root `config.json`. | 33 | n/a |
-| config.json | The shipped default document (both `gate` and `subagent` sections), spelling out every configurable key including `requireFinalReport`, `debugLog`/`debugLogDir`, seeded to `<agentDir>/extensions/pi-disciple/config.json` on a clean install by `pi-gate/index.ts`. | ~209 | n/a |
+| config.json | The shipped default document (both `gate` and `subagent` sections), spelling out every configurable key including `requireFinalReport`, `debugLog`/`debugLogDir` and `gate.loop`, seeded to `<agentDir>/extensions/pi-disciple/config.json` on a clean install by `pi-gate/index.ts`. | ~230 | n/a |
 | tsconfig.json | strict, `noEmit`, `verbatimModuleSyntax`, `erasableSyntaxOnly` — type-only cross-extension imports are provably erased. | 20 | n/a |
 | verification/rpc-gate-dialog.mjs | Drive `pi --mode rpc` with pi-gate loaded; assert the real dialog and its answers. | ~98 | script |
 | verification/rpc-subagent-gate.mjs | Assert a child's tool call raises the gate dialog **in the parent**. | ~60 | script |
 | verification/rpc-ceiling-dialog.mjs | Assert the ceiling dialog appears and grants extend the run. | ~115 | script |
 | verification/guard-turn-end.mjs | Live check that `gate.guard` keeps a run alive after a text-form tool call. | ~141 | script |
+| verification/rpc-loop-guard.mjs | Live check that `gate.loop` answers a repeated read-only call from the context instead of running it. | ~75 | script |
 | verification/role-sampling-wire.mjs | Live check that a role's `sampling` reaches the child's HTTP request body. | ~213 | script |
 | verification/tui-card.mjs, probe-subagent-render.mjs | What pi's terminal component actually draws for a subagent call. | ~74 / ~131 | script |
 
@@ -170,6 +178,9 @@ Scopes: `pi-gate` 60 files (13 root, 34 subsystem, 13 tests), `pi-subagent` 64 (
 
 ```
 pi event                pi-gate handler                            result
+  tool_call        ──>  loop guard: key = (tool, canonical args) · effect = read | write
+                            read the actor already asked `maxRepeats`× since the last write ──>  block(reason) — the note IS the result the model reads
+                            (before the dialog: a call the context can answer must never cost a human a question)
   tool_call        ──>  handleToolCall ── extract ── evaluate ──>  {allow | deny(blockReason) | ask}
                             ask ── ctx.ui.select ── choice ──>    grants.ts (session | appendPersisted, locked)
                             done ──>  reviewLog(JSONL, redacted)
@@ -210,6 +221,7 @@ pi-subagent                direction
 | If you need to... | Open these files |
 |---|---|
 | Add a new tool surface the gate must judge (e.g. a new MCP tool) | pi-gate/inspect.ts (extractors, `looksLikePath`), pi-gate/policy-resolution/call-decision.ts (`Stage`, surface taxonomy), pi-gate/policy-resolution/surface-matching.ts |
+| Change what counts as the same call, what counts as a read, or how often one may run | pi-gate/loop-guard/call-identity.ts (the key), pi-gate/loop-guard/call-effect.ts (the read/write lists), pi-gate/loop-guard/repeat-tracker.ts (the ledger), `gate.loop` in config.json + pi-gate/config-contract/loop-section.ts, wiring in pi-gate/index.ts (`tool_call`) |
 | Change how a rule pattern is matched (glob/regex/path) | pi-gate/pattern/glob.ts, pi-gate/pattern/regex-dialect.ts, pi-gate/pattern/path-spellings.ts, pi-gate/policy-resolution/surface-matching.ts |
 | Add a config key, or change precedence / defaults | pi-gate/policy-resolution/policy-loading.ts (`buildPolicy`, `orderRules`, `fallbackRulesFor`), config-contract/gate-section.ts, pi-gate/config-contract/tolerant-parse.ts, mirror pi-subagent/config-contract/* |
 | Change the permission dialog (options, wording, timeouts) | pi-gate/prompt.ts (`optionLabels`, `ask`, `blockReason`), pi-gate/handle.ts (`handleToolCall`), pi-gate/render/text.ts |
@@ -254,4 +266,5 @@ pi-subagent                direction
 | `npx vitest run pi-gate/__tests__/stages.test.ts` | One suite while iterating |
 | `npm run typecheck` | `tsc --noEmit` over `pi-gate/**`, `pi-subagent/**` |
 | `node verification/rpc-gate-dialog.mjs` | Live `pi --mode rpc` probe of the real dialog |
+| `node verification/rpc-loop-guard.mjs` | Live probe: three identical read-only calls, the third answered from the context |
 | `pi` with this repo on the extension path | Load both extensions (`pi.extensions` in package.json) |

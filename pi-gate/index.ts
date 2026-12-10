@@ -11,6 +11,12 @@
  *
  * The gate applies to every `tool_call` in the session, including the nested calls a subagent makes
  * through the parent's tool pipeline — which is why `pi-subagent` needs no permission code at all.
+ *
+ * The same event carries `gate.loop`, the loop guard: a read-only call whose answer the context already holds
+ * is answered with a note instead of being run (`loop-guard/`). It is asked before the permission pipeline,
+ * because a call that should never happen must never reach a dialog, and it is a *verdict about the call*
+ * rather than about permission — which is why `gate.enabled: false` (no dialogs) leaves it running, exactly
+ * like the output guard, while `--no-gate` and `/gatec off` stop both.
  */
 
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -24,6 +30,7 @@ import { handleToolCall, attachNote, type GateState, type PendingNotes } from ".
 import { activeRuleIds } from "./output-guard/detection.ts";
 import { builtinRuleIds } from "./output-guard/rule-registry.ts";
 import { createGuardBudget, refillGuardBudget, resetGuardCounters, resetGuardSession } from "./output-guard/session-budget.ts";
+import { createLoopGuardState, loopStatusLines, observeCall, resetLoopGuard } from "./loop-guard/loop-guard.ts";
 import { effectiveGuardAction, guardTurnEnd, type GuardTurnState } from "./output-guard/turn-end-pipeline.ts";
 import { ALLOW_ALL_WINDOW_MINUTES, ALLOW_ALL_WINDOW_MS, type AllowAll } from "./policy-resolution/override-mode.ts";
 import { DEFAULT_GATE_CONFIG } from "./config-contract/gate-section.ts";
@@ -38,6 +45,8 @@ export default function piGate(pi: ExtensionAPI) {
 	const subagentCalls = new Map<string, { role: string; task: string }>();
 	const pendingNotes: PendingNotes = new Map();
 	const guardBudget = createGuardBudget();
+	/** The loop guard's per-actor memory: the session's own calls, plus one ledger per child run. */
+	const loopState = createLoopGuardState();
 	let offForSession = false;
 	let allowAll: AllowAll | undefined;
 	let allowAllTimer: ReturnType<typeof setTimeout> | undefined;
@@ -91,7 +100,8 @@ export default function piGate(pi: ExtensionAPI) {
 		const on = !disabled() && policy?.config.enabled !== false;
 		if (!on) return ctx.ui.setStatus("pi-gate", "gate: off");
 		const nudged = guardBudget.reminders > 0 ? ` · guard: ${guardBudget.reminders} reminder(s)` : "";
-		const base = `gate: on · ${policy?.files.length ?? 0} file(s)${nudged}`;
+		const looped = loopState.blocked > 0 ? ` · loop: ${loopState.blocked} duplicate call(s) blocked` : "";
+		const base = `gate: on · ${policy?.files.length ?? 0} file(s)${nudged}${looped}`;
 		if (!allowAll) return ctx.ui.setStatus("pi-gate", base);
 		const mode = allowAll.until === null ? "allow-everything: session" : `allow-everything: ${Math.max(0, Math.round((allowAll.until - Date.now()) / 1000))}s`;
 		ctx.ui.setStatus("pi-gate", `${base} · ${mode}`);
@@ -212,6 +222,7 @@ export default function piGate(pi: ExtensionAPI) {
 		subagentCalls.clear();
 		pendingNotes.clear();
 		resetGuardSession(guardBudget);
+		resetLoopGuard(loopState);
 		allowAll = undefined;
 		if (allowAllTimer) clearTimeout(allowAllTimer);
 		allowAllTimer = undefined;
@@ -235,6 +246,7 @@ export default function piGate(pi: ExtensionAPI) {
 		subagentCalls.clear();
 		pendingNotes.clear();
 		resetGuardSession(guardBudget);
+		resetLoopGuard(loopState);
 		allowAll = undefined;
 		if (allowAllTimer) clearTimeout(allowAllTimer);
 		allowAllTimer = undefined;
@@ -243,7 +255,17 @@ export default function piGate(pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (disabled()) return;
-		const result = await handleToolCall(event, ctx, state(ctx));
+		const gateState = state(ctx);
+		// **The loop guard is asked first.** A call the context has already answered must never reach the
+		// human as a dialog, and it must never reach a shell: the whole cost of the spiral this stops is one
+		// identical result copied into the context per turn, and a dialog would pay that in attention instead.
+		const looped = observeCall(event, gateState.policy.config.loop, loopState);
+		if (looped) {
+			if (looped.notice) ctx.ui.notify(looped.notice, "warning");
+			footer(ctx);
+			return looped.result;
+		}
+		const result = await handleToolCall(event, ctx, gateState);
 		// The model made a call that worked: the guard's budget is for the trouble it is in, not for the run.
 		if (!result?.block) refillGuardBudget(guardBudget);
 		return result;
@@ -267,7 +289,7 @@ export default function piGate(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("gatec", {
-		description: "Permission gate: status | grants | reload | allow [off|5min|session] | guard [off|notify|remind|disable <rule>|enable <rule>|reset|default] | reset grants [project|global] | off | on",
+		description: "Permission gate: status | grants | reload | allow [off|5min|session] | guard [off|notify|remind|disable <rule>|enable <rule>|reset|default] | loop [off|on|reset] | reset grants [project|global] | off | on",
 		async handler(args: string, ctx: ExtensionContext) {
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			const sub = (parts[0] ?? "status").toLowerCase();
@@ -318,6 +340,39 @@ export default function piGate(pi: ExtensionAPI) {
 				await guardCommand(parts.slice(1), ctx);
 				return;
 			}
+			if (sub === "loop") {
+				const loopConfig = (policy ?? refresh(ctx)).config.loop;
+				const verb = (parts[1] ?? "status").toLowerCase();
+				if (verb === "off") {
+					loopState.offForSession = true;
+					ctx.ui.notify(`[gate] loop guard is off for this session (${loopState.blocked} duplicate call(s) already blocked) — /gatec loop on puts it back`, "warning");
+					footer(ctx);
+					return;
+				}
+				if (verb === "on") {
+					loopState.offForSession = false;
+					ctx.ui.notify("[gate] loop guard is on for this session", "info");
+					footer(ctx);
+					return;
+				}
+				if (verb === "reset") {
+					resetLoopGuard(loopState);
+					ctx.ui.notify("[gate] loop guard forgot every call it had answered", "info");
+					footer(ctx);
+					return;
+				}
+				await ctx.ui.editor(
+					"/gatec loop",
+					[
+						...loopStatusLines(loopState, loopConfig),
+						"",
+						"/gatec loop off|on — stop or start answering duplicates for this session only",
+						"/gatec loop reset — forget the calls it has seen, so a question may be asked again",
+						"durable knobs are gate.loop (enabled, maxRepeats, windowCalls, readOnlyCommands, mutatingCommands, excludeTools)",
+					].join("\n"),
+				);
+				return;
+			}
 			if (sub === "grants") {
 				const current = policy ?? refresh(ctx);
 				const persisted = current.rules.filter((rule) => rule.origin === "grant");
@@ -342,6 +397,7 @@ export default function piGate(pi: ExtensionAPI) {
 				`allow-everything: ${!allowAll ? "off" : allowAll.until === null ? "on for this session" : `on for ${Math.max(0, Math.round((allowAll.until - Date.now()) / 1000))}s`} (absolute: no call reaches the dialog; only a \`deny\` rule or a \`hardDeny\` entry still blocks)`,
 				`hidden tools: ${[...hiddenByGate].join(", ") || "none"}`,
 				guardStatusLine(ctx),
+				...loopStatusLines(loopState, current.config.loop),
 				`rules: ${current.rules.length} · visible tools: ${recomputeActive(tools, current).length}/${tools.length}`,
 				`bash surface: ${JSON.stringify(current.config.permission.bash ?? DEFAULT_GATE_CONFIG.permission.bash)}`,
 				`network surface: ${JSON.stringify(current.config.permission.network ?? DEFAULT_GATE_CONFIG.permission.network)} · hardDeny: ${current.hardDeny.length ? current.hardDeny.map((rule) => `"${rule.pattern}"`).join(", ") : "none"} (blocks even with allow-everything on)`,

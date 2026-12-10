@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GATE_CONFIG, DEFAULT_SUBAGENT_LIMITS, EXTEND_TURNS_CEILING, flattenPermission, parseGateConfig, parseSubagentConfig, ROLE_TIMEOUT_CEILING_MINUTES, ROLE_TURNS_CEILING } from "../schema.ts";
+import { DEFAULT_GATE_CONFIG, DEFAULT_LOOP_CONFIG, DEFAULT_SUBAGENT_LIMITS, EXTEND_TURNS_CEILING, flattenPermission, mergeLoopConfigs, parseGateConfig, parseLoopConfig, parseSubagentConfig, ROLE_TIMEOUT_CEILING_MINUTES, ROLE_TURNS_CEILING } from "../schema.ts";
 import { applyRoleConfig, ROLES } from "../../pi-subagent/roles.ts";
 
 describe("parseGateConfig", () => {
@@ -261,6 +261,10 @@ describe("defaults", () => {
 		expect(shipped.gate.reviewLog).toBe(DEFAULT_GATE_CONFIG.reviewLog);
 		expect(shipped.gate.promptTimeoutMs).toBe(DEFAULT_GATE_CONFIG.promptTimeoutMs);
 		expect(shipped.gate.grants).toEqual({ global: [], project: [] });
+		// The loop guard's block is its own defaults, and reading the file's block still yields them: a
+		// documentation key that re-typed a value, or a bare name that parsed into a dead pattern, would show here.
+		expect(shipped.gate.loop).toEqual(DEFAULT_LOOP_CONFIG);
+		expect(mergeLoopConfigs([parseLoopConfig(raw.gate.loop, "shipped config.json gate.loop", [])])).toEqual(DEFAULT_LOOP_CONFIG);
 
 		// Reading the file as shipped must be silent and must yield exactly the rules of the stripped document:
 		// a documentation key that produced an error (degraded config, floor on every call) or a live rule would

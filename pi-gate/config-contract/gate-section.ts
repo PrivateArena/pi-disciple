@@ -14,6 +14,7 @@ import {
 	type PermissionEntry,
 } from "./action-vocabulary.ts";
 import { DEFAULT_GUARD_CONFIG, parseGuardConfig, type GuardConfig } from "./guard-section.ts";
+import { DEFAULT_LOOP_CONFIG, parseLoopConfig, type LoopConfig } from "./loop-section.ts";
 
 export interface GateConfig {
 	enabled: boolean;
@@ -25,6 +26,8 @@ export interface GateConfig {
 	hardDeny: HardDenyRule[];
 	/** The output guard (`guard.ts`): a tool call that arrived as text and would have ended the run. */
 	guard: GuardConfig;
+	/** The loop guard (`loop-guard/`): a call the context has already answered. */
+	loop: LoopConfig;
 }
 
 /** Matches the shipped default config block in the plan (step 17). */
@@ -75,6 +78,7 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 	 */
 	hardDeny: [],
 	guard: DEFAULT_GUARD_CONFIG,
+	loop: DEFAULT_LOOP_CONFIG,
 };
 
 /** Ordered permission entries of a `gate.permission` map (insertion order is the rule order). */
@@ -97,7 +101,7 @@ export function flattenPermission(permission: GateConfig["permission"]): Permiss
  * A `gate` block as one config file wrote it: every scalar optional, and `guard` partial for the same reason
  * — a file that names one guard knob must not be read as having restated the other eight.
  */
-export type PartialGateConfig = Partial<Omit<GateConfig, "guard">> & { guard?: Partial<GuardConfig> };
+export type PartialGateConfig = Partial<Omit<GateConfig, "guard" | "loop">> & { guard?: Partial<GuardConfig>; loop?: Partial<LoopConfig> };
 
 export interface ParsedGateConfig {
 	config: PartialGateConfig;
@@ -167,6 +171,7 @@ export function parseGateConfig(raw: unknown, where: string): ParsedGateConfig {
 	const hardDeny = doc.hardDeny === undefined ? [] : parseHardDenyList(doc.hardDeny, `${where}: gate.hardDeny`, errors);
 	if (doc.hardDeny !== undefined) config.hardDeny = hardDeny;
 	if (doc.guard !== undefined) config.guard = parseGuardConfig(doc.guard, `${where}: gate.guard`, errors);
+	if (doc.loop !== undefined) config.loop = parseLoopConfig(doc.loop, `${where}: gate.loop`, errors);
 
 	return { config, entries, grants, hardDeny, errors };
 }
