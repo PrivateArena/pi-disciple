@@ -66,7 +66,7 @@ export interface SubagentToolPrompt {
 export const SUBAGENT_TOOL_PROMPT_KEYS = ["description", "promptSnippet", "promptGuidelines"] as const satisfies readonly (keyof SubagentToolPrompt)[];
 
 /** The placeholders `subagent.tool` text may use; filled by `pi-subagent/tool-declaration.ts`. */
-export const SUBAGENT_TOOL_PROMPT_TOKENS = ["roles", "roleNames", "defaultRole"] as const;
+export const SUBAGENT_TOOL_PROMPT_TOKENS = ["roles", "roleNames", "defaultRole", "concurrency"] as const;
 
 /** One `{{token}}` occurrence, and whether this vocabulary answers to it. */
 export function unknownToolPromptToken(text: string): string | undefined {
@@ -229,6 +229,13 @@ export const PI_NESTED_CALL_RECORD_LIMIT = 256;
 /** The largest `subagent.maxCalls` a config may name: past it, the turn and minute budgets are the real limit. */
 export const MAX_CALLS_CEILING = 10_000;
 
+/**
+ * The most children `subagent.maxConcurrent` may run at once. Decode throughput on one GPU falls off past a
+ * handful of sequences, and every child is a ceiling dialog, a card and a context share, so the knob is
+ * deliberately narrow. Mirror: `pi-subagent/config-file.ts`.
+ */
+export const MAX_CONCURRENT_CEILING = 8;
+
 export interface SubagentLimits {
 	/** Master switch for the `subagent` tool (`subagent.enabled`). */
 	enabled: boolean;
@@ -334,6 +341,37 @@ export interface SubagentLimits {
 	 * rung the other file's ladder added.
 	 */
 	disableExtendTurns?: number[];
+	/**
+	 * Let several children run at once (`subagent.parallel`).
+	 *
+	 * Off, the tool is scheduled `sequential` and a second call fails while one runs — the shipped behaviour.
+	 * On, the model may issue several `subagent` calls in ONE assistant message and the harness runs them
+	 * together, up to {@link maxConcurrent}: at most one child whose role can write, the rest read-only — a
+	 * second writable child editing the same files is the conflict the rule exists to prevent. Changing it
+	 * re-schedules the tool at the next agent start; the internal limits are enforced either way.
+	 */
+	parallel: boolean;
+	/**
+	 * How many children may run at once with `subagent.parallel` on (`subagent.maxConcurrent`, capped at
+	 * {@link MAX_CONCURRENT_CEILING}). A call past the limit is refused with the running list, never queued.
+	 */
+	maxConcurrent: number;
+	/**
+	 * The context tokens every child run may occupy in total (`subagent.poolTokens`) — a fixed figure, because
+	 * nothing detectable says how much VRAM a local model server has left. The pool is the children's own:
+	 * subtract the parent's share as you size it (1M on the machine → 500k to the parent, 500k here).
+	 * Concurrent children split what is unreserved, equally within one message; each is also capped by its
+	 * model's own `contextWindow`, and the surplus a small window cannot spend passes to the others. A child
+	 * whose share falls under `minChildContextTokens` is refused rather than started on a useless window.
+	 * 0 means no budget: children keep the model's window, exactly as before. Mirrored in `pi-subagent/context-pool.ts`.
+	 */
+	poolTokens: number;
+	/**
+	 * The smallest context window (`subagent.minChildContextTokens`) a child will start on. Below it the call is
+	 * refused with what the pool still has, so a squeezed model never spends forty turns rediscovering that it
+	 * had no room to read anything.
+	 */
+	minChildContextTokens: number;
 }
 
 export const DEFAULT_SUBAGENT_LIMITS: SubagentLimits = {
@@ -348,6 +386,10 @@ export const DEFAULT_SUBAGENT_LIMITS: SubagentLimits = {
 	askToExtend: true,
 	requireFinalReport: true,
 	debugLog: true,
+	parallel: false,
+	maxConcurrent: 3,
+	poolTokens: 0,
+	minChildContextTokens: 16384,
 };
 
 export interface ParsedSubagentConfig {
@@ -355,10 +397,10 @@ export interface ParsedSubagentConfig {
 	errors: string[];
 }
 
-const SUBAGENT_NUMBER_KEYS = ["maxTurns", "timeoutMinutes", "maxResultBytes", "maxCalls", "keepTranscripts"] as const satisfies readonly (keyof SubagentLimits)[];
+const SUBAGENT_NUMBER_KEYS = ["maxTurns", "timeoutMinutes", "maxResultBytes", "maxCalls", "keepTranscripts", "maxConcurrent", "minChildContextTokens"] as const satisfies readonly (keyof SubagentLimits)[];
 
 /** Keys whose value is capped rather than refused: a config that asks for more is scaled to what works. */
-const SUBAGENT_NUMBER_CEILINGS: Partial<Record<keyof SubagentLimits, number>> = { maxCalls: MAX_CALLS_CEILING };
+const SUBAGENT_NUMBER_CEILINGS: Partial<Record<keyof SubagentLimits, number>> = { maxCalls: MAX_CALLS_CEILING, maxConcurrent: MAX_CONCURRENT_CEILING };
 
 const SUBAGENT_ROLE_WORDS: readonly SubagentRoleName[] = ["explore", "general-purpose", "review"];
 
@@ -478,8 +520,17 @@ export function parseSubagentConfig(raw: unknown, where = "config"): ParsedSubag
 		}
 		limits[key] = Math.floor(value);
 	}
+	// `0` is a value, not an absence: it means "no context pool", so this key is not in SUBAGENT_NUMBER_KEYS.
+	if (raw.poolTokens !== undefined) {
+		const value = raw.poolTokens;
+		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+			errors.push(`${where}: subagent.poolTokens must be a number >= 0, ignored`);
+		} else limits.poolTokens = Math.floor(value);
+	}
 	const enabled = readBoolean(raw, "enabled", `${where}: subagent.enabled`, errors);
 	if (enabled !== undefined) limits.enabled = enabled;
+	const parallel = readBoolean(raw, "parallel", `${where}: subagent.parallel`, errors);
+	if (parallel !== undefined) limits.parallel = parallel;
 	if (raw.model !== undefined) {
 		const parsed = parseModelValue(raw.model);
 		if (parsed.error) errors.push(`${where}: subagent.model ${parsed.error}, ignored`);

@@ -46,7 +46,7 @@ export function reportNote(source: ReportSource | undefined, hasText: boolean, r
  * here, by the same name. The run guard (`run-guard.ts`) — the only process-global state in the extension,
  * and the reason a `/reload` cannot start a second child.
  */
-export { RUN_GUARD_KEY, claimGuard, currentGuard, releaseGuard } from "./run-guard.ts";
+export { RUN_GUARD_KEY, claimGuard, currentGuard, hasWritableRun, releaseGuard, runningGuards } from "./run-guard.ts";
 export type { RunGuard } from "./run-guard.ts";
 
 /**

@@ -134,6 +134,14 @@ const CASES: [label: string, config: Record<string, unknown>][] = [
 	["a debug log dir, trimmed", { debugLogDir: " /tmp/child-logs " }],
 	["a debug log dir that is not a path", { debugLogDir: 7 }],
 	["a blank debug log dir", { debugLogDir: "   " }],
+	["the parallel knobs, on", { parallel: true, maxConcurrent: 2, poolTokens: 500000, minChildContextTokens: 32768 }],
+	["maxConcurrent past its ceiling", { parallel: true, maxConcurrent: 12 }],
+	["maxConcurrent of the wrong shape", { maxConcurrent: "three" }],
+	["a pool of zero is a value", { poolTokens: 0 }],
+	["a negative pool", { poolTokens: -5 }],
+	["a pool that is not a number", { poolTokens: "big" }],
+	["a minimum window of zero", { minChildContextTokens: 0 }],
+	["a non-boolean parallel switch", { parallel: "yes" }],
 ];
 
 describe("the shipped duplication stays honest", () => {

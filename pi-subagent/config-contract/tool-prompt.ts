@@ -15,7 +15,7 @@ import { isDocKey } from "./role-names.ts";
 export const TOOL_PROMPT_KEYS = ["description", "promptSnippet", "promptGuidelines"] as const satisfies readonly (keyof SubagentToolPrompt)[];
 
 /** Mirror of `schema.ts::SUBAGENT_TOOL_PROMPT_TOKENS`, the vocabulary `tool-declaration.ts` expands. */
-export const TOOL_PROMPT_TOKENS = ["roles", "roleNames", "defaultRole"] as const;
+export const TOOL_PROMPT_TOKENS = ["roles", "roleNames", "defaultRole", "concurrency"] as const;
 
 /** Mirror of `schema.ts::unknownToolPromptToken`: the first placeholder this vocabulary does not answer to. */
 export function unknownToolPromptToken(text: string): string | undefined {

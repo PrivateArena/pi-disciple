@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { claimGuard, composeResult, currentGuard, formatProgress, progressDetails, releaseGuard, RUN_GUARD_KEY } from "../run.ts";
+import { claimGuard, composeResult, currentGuard, formatProgress, hasWritableRun, progressDetails, releaseGuard, runningGuards, RUN_GUARD_KEY } from "../run.ts";
 import { reportFileFor } from "../child.ts";
 import type { ChildResult } from "../child.ts";
 import { loadSubagentLimits } from "../config-file.ts";
@@ -27,6 +27,25 @@ describe("run guard", () => {
 		claimGuard({ callId: "a", role: "explore", startedAt: Date.now(), abort: () => undefined });
 		expect(currentGuard()?.callId).toBe("a");
 		expect(() => claimGuard({ callId: "b", role: "review", startedAt: Date.now(), abort: () => undefined })).toThrow(/one subagent at a time/);
+	});
+
+	it("admits children up to the cap and refuses the one past it (subagent.parallel)", () => {
+		claimGuard({ callId: "a", role: "explore", startedAt: Date.now(), abort: () => undefined }, 2);
+		claimGuard({ callId: "b", role: "review", startedAt: Date.now(), abort: () => undefined }, 2);
+		expect(runningGuards().map((guard) => guard.callId)).toEqual(["a", "b"]);
+		expect(() => claimGuard({ callId: "c", role: "explore", startedAt: Date.now(), abort: () => undefined }, 2)).toThrow(/at most 2 children at a time/);
+		releaseGuard("a");
+		claimGuard({ callId: "c", role: "explore", startedAt: Date.now(), abort: () => undefined }, 2);
+		expect(currentGuard()?.callId).toBe("b");
+	});
+
+	it("refuses a second writable child while one writes, but not a reader", () => {
+		claimGuard({ callId: "w", role: "general-purpose", writable: true, startedAt: Date.now(), abort: () => undefined }, 3);
+		expect(() => claimGuard({ callId: "x", role: "general-purpose", writable: true, startedAt: Date.now(), abort: () => undefined }, 3)).toThrow(/one writable child at a time/);
+		// A run's own writable slot never answers for the rule looking for another one.
+		expect(hasWritableRun("w")).toBeUndefined();
+		claimGuard({ callId: "r", role: "explore", startedAt: Date.now(), abort: () => undefined }, 3);
+		expect(runningGuards().length).toBe(2);
 	});
 
 	it("survives a simulated /reload because it lives on globalThis", () => {

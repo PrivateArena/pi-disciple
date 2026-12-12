@@ -17,7 +17,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { applyRoleConfig, canonicalRole, DEFAULT_ROLE_NAME, type AppliedRoleConfig, type RoleTable } from "./roles.ts";
 import { offeredSteps, resolveExtensionSteps } from "./ceiling.ts";
 import type { ExtendOption, RoleConfigMap, SubagentLimits, SubagentToolPrompt } from "../pi-gate/schema.ts";
-import { PI_NESTED_CALL_RECORD_LIMIT } from "../pi-gate/schema.ts";
+import { MAX_CALLS_CEILING, PI_NESTED_CALL_RECORD_LIMIT } from "../pi-gate/schema.ts";
 import { readModelValue } from "./config-contract/model-pin.ts";
 import { isRoleId, normaliseRoleId } from "./config-contract/role-names.ts";
 import { readRoles } from "./config-contract/roles-table.ts";
@@ -55,7 +55,14 @@ export const DEFAULT_LIMITS: SubagentLimits = {
 	askToExtend: true,
 	requireFinalReport: true,
 	debugLog: true,
+	parallel: false,
+	maxConcurrent: 3,
+	poolTokens: 0,
+	minChildContextTokens: 16384,
 };
+
+/** Mirrors `MAX_CONCURRENT_CEILING` in `pi-gate/config-contract/subagent-section.ts`. */
+export const MAX_CONCURRENT_CEILING = 8;
 
 export interface LoadedLimits {
 	limits: SubagentLimits;
@@ -77,7 +84,10 @@ export interface LoadedLimits {
 	errors: string[];
 }
 
-const KEYS: readonly (keyof SubagentLimits)[] = ["maxTurns", "timeoutMinutes", "maxResultBytes", "maxCalls", "keepTranscripts"];
+const KEYS: readonly (keyof SubagentLimits)[] = ["maxTurns", "timeoutMinutes", "maxResultBytes", "maxCalls", "keepTranscripts", "maxConcurrent", "minChildContextTokens"];
+
+/** Mirrors `SUBAGENT_NUMBER_CEILINGS` in the gate's parser: capped, not refused. */
+const KEY_CEILINGS: Partial<Record<keyof SubagentLimits, number>> = { maxCalls: MAX_CALLS_CEILING, maxConcurrent: MAX_CONCURRENT_CEILING };
 
 /**
  * `subagent.reportPromptTemplate` in either spelling — one string, or a list of them — as the one shape the rest of
@@ -133,13 +143,35 @@ export function loadSubagentLimits(cwd: string, trusted: boolean, agentDir: stri
 				loaded.errors.push(`${file}: subagent.${key} must be a positive number, ignored`);
 				continue;
 			}
+			const ceiling = KEY_CEILINGS[key];
+			if (ceiling !== undefined && value > ceiling) {
+				loaded.errors.push(`${file}: subagent.${key} is capped at ${ceiling}, using that`);
+				loaded.limits = { ...loaded.limits, [key]: ceiling };
+				loaded.origins[key] = file;
+				continue;
+			}
 			loaded.limits = { ...loaded.limits, [key]: Math.floor(value) };
 			loaded.origins[key] = file;
+		}
+		// `0` is a value, not an absence: it means "no context pool", so this key is not in KEYS.
+		if (section.poolTokens !== undefined) {
+			const value = section.poolTokens;
+			if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+				loaded.errors.push(`${file}: subagent.poolTokens must be a number >= 0, ignored`);
+			} else {
+				loaded.limits = { ...loaded.limits, poolTokens: Math.floor(value) };
+				loaded.origins.poolTokens = file;
+			}
 		}
 		const enabled = readBoolean(section, "enabled", `${file}: subagent.enabled`, loaded.errors);
 		if (enabled !== undefined) {
 			loaded.limits = { ...loaded.limits, enabled };
 			loaded.origins.enabled = file;
+		}
+		const parallel = readBoolean(section, "parallel", `${file}: subagent.parallel`, loaded.errors);
+		if (parallel !== undefined) {
+			loaded.limits = { ...loaded.limits, parallel };
+			loaded.origins.parallel = file;
 		}
 		if (section.model !== undefined) {
 			const pin = readModelValue(section.model);

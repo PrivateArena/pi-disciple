@@ -6,6 +6,7 @@
  * and a dialog that leads with the destructive choice ends runs on a stray Enter.
  */
 import { describe, expect, it } from "vitest";
+import { claimGuard, releaseGuard } from "../run-guard.ts";
 import {
 	STOP_KEEP_LABEL,
 	STOP_STOP_LABEL,
@@ -19,6 +20,7 @@ import type { StopQuestion } from "../stop-api.ts";
 const question: StopQuestion = {
 	role: "explore",
 	task: "Critique a documentation consolidation in ~/zen-webserver",
+	callId: "call_explore",
 	elapsedSeconds: 612,
 	reason: "Stopped by user with note: the docs are already consolidated",
 };
@@ -44,6 +46,23 @@ describe("stopDialogTitle", () => {
 		const bare = stopDialogTitle({ ...question, reason: "" });
 		expect(bare).toContain("stop the Explore subagent?");
 		expect(bare).not.toContain("the main agent will read");
+	});
+
+	it("names the addressed call when a sibling child is running (subagent.parallel)", () => {
+		// Two Explore children, one addressed stop: the title must say which one it speaks of — by the same
+		// id the stop API takes — and it must still not paste the task paragraph.
+		claimGuard({ callId: "call_explore", role: "explore", startedAt: Date.now(), abort: () => undefined }, 3);
+		claimGuard({ callId: "call_other", role: "explore", startedAt: Date.now(), abort: () => undefined }, 3);
+		try {
+			const title = stopDialogTitle(question);
+			expect(title).toContain("stop the Explore subagent (call call_explore)?");
+			expect(title).not.toContain("zen-webserver");
+		} finally {
+			releaseGuard("call_explore");
+			releaseGuard("call_other");
+		}
+		// Alone, the id is noise: the plain title is kept.
+		expect(stopDialogTitle(question)).not.toContain("call call_explore");
 	});
 });
 

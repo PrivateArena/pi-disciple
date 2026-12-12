@@ -21,6 +21,7 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { roleDisplayName } from "./labels.ts";
 import type { StopQuestion } from "./stop-api.ts";
+import { runningGuards } from "./run-guard.ts";
 
 /** First choice, so a stray Enter on an open dialog keeps the run rather than ending it. */
 export const STOP_KEEP_LABEL = "Keep it running";
@@ -46,14 +47,17 @@ export function stopLabels(): string[] {
  * one unit a running child produces.
  *
  * Deliberately **not** the task, and not the command name: the task is the paragraph the human wrote and is on
- * the card above, one child runs at a time (`run-guard.ts`) so this can never be about an unnamed run, and the
- * current tool call is `details.activity`, which the card is already showing live.
+ * the card above, and the current tool call is `details.activity`, which the card is already showing live.
+ * With `subagent.parallel` two children of one role can be running, and the dialog answers an addressed run —
+ * so when a sibling exists the title names this one by the same call id the stop API takes, and a human
+ * clicking "Stop" in a client cannot be answering a question about somebody else's child.
  */
 export function stopDialogTitle(question: StopQuestion): string {
 	const role = roleDisplayName(question.role);
 	const spent = `${question.elapsedSeconds}s of work`;
+	const named = runningGuards().length > 1 ? ` (call ${question.callId})` : "";
 	return (
-		`pi-subagent: stop the ${role} subagent?\n` +
+		`pi-subagent: stop the ${role} subagent${named}?\n` +
 		`it will not finish its report — only what it has already written comes back to the main agent\n` +
 		`${spent} so far will be dropped${question.reason ? `\nthe main agent will read: ${question.reason}` : ""}`
 	);

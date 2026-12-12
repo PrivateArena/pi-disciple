@@ -26,6 +26,8 @@ export interface ToolPromptTokens {
 	roles: RoleTable;
 	/** The role an unnamed call gets, so the prose never contradicts `subagent.defaultRole`. */
 	defaultRole: RoleId;
+	/** `subagent.parallel`: what the tool may promise about more than one child running. */
+	parallel?: { enabled: boolean; maxConcurrent: number };
 }
 
 /** The rendered declaration, ready for `pi.registerTool` / `prepareLoadout` / the prompt options. */
@@ -47,7 +49,7 @@ export const DEFAULT_TOOL_PROMPT: { description: string; promptSnippet: string; 
 		"its final report comes back: the searching, reading and bulky output it produced never enters your context. That is what it is for. " +
 		"Reach for it when an answer needs more than about three reads or greps, when a command's output is bulky and only its verdict matters, " +
 		"for a bounded change you can describe completely, and for a review of work you just did — not for a single read or edit you can do " +
-		"yourself. One child at a time; the call blocks until it finishes. The child's tool calls go through this session's permission checks, so a " +
+		"yourself. {{concurrency}} The child's tool calls go through this session's permission checks, so a " +
 		"denial reaches the child as an error. Roles: {{roles}}.",
 	promptSnippet: "Delegate open-ended search, surveys, bulky command output or a bounded sub-task to an isolated child session (saves context)",
 	promptGuidelines: [
@@ -85,12 +87,26 @@ function roleNames(roles: RoleTable): string {
 	return shown.join(", ");
 }
 
+/**
+ * The whole sentence about how many children run — so `subagent.parallel` can promise the multi-call rule
+ * where the model reads it, and take it away again. The rule has one half the model must honour: of the calls
+ * in one message, at most one may name a writable role.
+ */
+function concurrencySentence(parallel: ToolPromptTokens["parallel"]): string {
+	if (!parallel?.enabled) return "One child at a time; the call blocks until it finishes.";
+	return (
+		`Up to ${parallel.maxConcurrent} children run at once when you issue several subagent calls in one message; every call blocks until ` +
+		`its child finishes. At most one of them may name a writable role — the rest must be read-only, or the call is refused.`
+	);
+}
+
 /** Fill the placeholders of one text against this table. Unknown tokens are the parser's problem, not ours. */
-export function expandToolTokens(text: string, { roles, defaultRole }: ToolPromptTokens): string {
+export function expandToolTokens(text: string, { roles, defaultRole, parallel }: ToolPromptTokens): string {
 	const values: Record<string, string> = {
 		roles: roleClauses(roles),
 		roleNames: roleNames(roles),
 		defaultRole,
+		concurrency: concurrencySentence(parallel),
 	};
 	return text.replace(/\{\{\s*([A-Za-z][A-Za-z0-9_]*)\s*\}\}/g, (whole, name: string) => values[name] ?? whole);
 }

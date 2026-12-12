@@ -121,6 +121,16 @@ describe("the subagent tool declaration", () => {
 		expect(tool.executionMode).toBe("sequential");
 	});
 
+	it("schedules the batch the config asks for (subagent.parallel)", () => {
+		// The harness only runs sibling calls together when no tool in the batch demands the queue, so the
+		// parallel promise in the prompt text is only true once the registration says `parallel` too.
+		configDir({ subagent: { parallel: true, maxConcurrent: 3 } });
+		expect(register().tool.executionMode).toBe("parallel");
+		// A cap of one is the old behaviour spelled differently — the tool must go back to the queue.
+		configDir({ subagent: { parallel: true, maxConcurrent: 1 } });
+		expect(register().tool.executionMode).toBe("sequential");
+	});
+
 	it("does not require a role, so an unnamed call is a default and not a schema error", () => {
 		// Mirrors pi's validateToolArguments: an ajv check over `parameters`.
 		const check = Compile(tool.parameters);
@@ -329,7 +339,7 @@ describe("the file that ships beside the code", () => {
 });
 
 describe("the delegation system prompt section", () => {
-	const limits = { enabled: true, delegationPrompt: true, defaultRole: "general-purpose" as const };
+	const limits = { enabled: true, delegationPrompt: true, defaultRole: "general-purpose" as const, parallel: false, maxConcurrent: 3 };
 
 	it("is added to the run's prompt sections", () => {
 		const options = { sections: {} as Record<string, string> };
@@ -364,6 +374,18 @@ describe("the delegation system prompt section", () => {
 		for (const name of ROLE_ORDER) expect(text).toContain(name);
 		expect(delegationSectionWords(text)).toBeLessThanOrEqual(DELEGATION_WORD_BUDGET);
 		expect(text).not.toMatch(/\/home\/|~\/\.pi|C:\\\\/);
+	});
+
+	it("tells the model the multi-call rule when subagent.parallel is on", () => {
+		const text = buildDelegationSection({ defaultRole: "explore", parallel: { enabled: true, maxConcurrent: 3 } });
+		expect(text).toMatch(/up to 3 children run together when you issue several `subagent` calls in ONE message/);
+		expect(text).toMatch(/exactly one writable role/);
+		expect(text).toMatch(/refused, not queued/);
+		expect(text).not.toMatch(/one runs at a time/);
+		// The enabled line replaces the disabled one and is a sentence longer; it stays a bounded growth.
+		const off = delegationSectionWords(buildDelegationSection({ defaultRole: "explore", parallel: { enabled: false, maxConcurrent: 3 } }));
+		expect(off).toBeLessThanOrEqual(DELEGATION_WORD_BUDGET);
+		expect(delegationSectionWords(text) - off).toBeLessThanOrEqual(45);
 	});
 
 	it("keeps a section name pi accepts", () => {

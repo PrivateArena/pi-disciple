@@ -10,10 +10,11 @@
  * `ctx.executeTool()`, so every nested call runs in the parent's tool pipeline, where pi-gate lives.
  */
 
-import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ToolLoadout, type ToolLoadoutChanges } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, defineTool, type ExtensionAPI, type ExtensionContext, type ToolLoadout, type ToolLoadoutChanges } from "@earendil-works/pi-coding-agent";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { join } from "node:path";
 import { type Static, Type } from "typebox";
-import { applyRoleConfig, canonicalRole, effectiveBudget, type RoleId, resolveCallRole, setConfiguredDefaultRole, type RoleTable, DEFAULT_ROLE_NAME } from "./roles.ts";
+import { applyRoleConfig, canonicalRole, effectiveBudget, isWritableRole, type RoleId, resolveCallRole, setConfiguredDefaultRole, type RoleTable, DEFAULT_ROLE_NAME } from "./roles.ts";
 import { buildShims, type ShimHost } from "./shims.ts";
 import { runChild, LIVE_PROGRESS_TICK_MS } from "./child.ts";
 import type { RunProgress } from "./child.ts";
@@ -30,8 +31,9 @@ import { resolveChildRequest, resolveModelPin } from "./child-request.ts";
 import { buildConfigView, buildModelCatalog, COMMAND_ARGS, formatRunning, type SubagentCommandArg } from "./config-view.ts";
 import { buildDelegationSection, DELEGATION_SECTION } from "./delegation.ts";
 import { buildToolDeclaration, type ToolDeclaration } from "./tool-declaration.ts";
-import { claimGuard, currentGuard, releaseGuard } from "./run-guard.ts";
-import { publishStopApi, registerRun } from "./stop-api.ts";
+import { claimGuard, releaseGuard, runningGuards } from "./run-guard.ts";
+import { admitChild, releaseShare, reservedTokens } from "./context-pool.ts";
+import { publishStopApi, registerRun, type LiveRunHandle } from "./stop-api.ts";
 import { createStopAsker } from "./stop-dialog.ts";
 import { formatProgress, progressDetails } from "./card/progress.ts";
 import { composeResult } from "./run.ts";
@@ -57,7 +59,10 @@ let declaration = renderDeclaration();
 
 /** Build the declaration from a loaded config: the overrides, over the shipped text, over this table. */
 function declare(loaded: Pick<LoadedLimits, "limits" | "effectiveRoles">): ToolDeclaration {
-	return buildToolDeclaration({ roles: loaded.effectiveRoles, defaultRole: loaded.limits.defaultRole }, loaded.limits.tool);
+	return buildToolDeclaration(
+		{ roles: loaded.effectiveRoles, defaultRole: loaded.limits.defaultRole, parallel: { enabled: loaded.limits.parallel, maxConcurrent: loaded.limits.maxConcurrent } },
+		loaded.limits.tool,
+	);
 }
 
 /**
@@ -124,6 +129,18 @@ interface PromptDeclarationLike extends PromptSectionsLike {
 }
 
 /**
+ * The context window a child actually gets: the pool's share when the pool wrote one and the model's own
+ * window is bigger, the model otherwise. A clone, never the parent's object — `ctx.model` and every registry
+ * entry are shared with the session that delegated, and its window is its own business (`sampling.ts` clones
+ * for the same reason).
+ */
+export function withContextCap(model: Model<Api>, share: number | undefined): Model<Api> {
+	if (share === undefined || share <= 0) return model;
+	if ((model.contextWindow ?? 0) > 0 && share >= model.contextWindow) return model;
+	return { ...model, contextWindow: share };
+}
+
+/**
  * Put this run's declaration into the prompt options: pi snapshots `promptSnippet`/`promptGuidelines` at
  * registration (`agent-session.js::_toolPromptSnippets`), and the options are the mutable copy of that snapshot,
  * read again when the sections are built — which happens after `before_agent_start` returns.
@@ -154,16 +171,32 @@ export function applyToolPromptDeclaration(options: PromptDeclarationLike, curre
  */
 export function applyDelegationSection(
 	options: PromptSectionsLike,
-	limits: { enabled: boolean; delegationPrompt: boolean; defaultRole: RoleId },
+	limits: { enabled: boolean; delegationPrompt: boolean; defaultRole: RoleId; parallel: boolean; maxConcurrent: number },
 	roles?: RoleTable,
 ): string {
 	if (!limits.enabled || !limits.delegationPrompt || options.forceSystemPrompt) {
 		delete options.sections[DELEGATION_SECTION];
 		return "";
 	}
-	const text = buildDelegationSection({ defaultRole: limits.defaultRole, roles });
+	const text = buildDelegationSection({ defaultRole: limits.defaultRole, roles, parallel: { enabled: limits.parallel, maxConcurrent: limits.maxConcurrent } });
 	options.sections[DELEGATION_SECTION] = text;
 	return text;
+}
+
+/** What `ToolDefinition.executionMode` accepts; kept local so the tool object can be mutated after registration. */
+type ExecutionMode = "parallel" | "sequential";
+
+/**
+ * The batch scheduling the config asks for at load, read the same way the shipped declaration is: the global
+ * file, no project trust. `before_agent_start` refreshes it per run from the file set that cwd actually has.
+ */
+function bootExecutionMode(): ExecutionMode {
+	try {
+		const limits = loadSubagentLimits(process.cwd(), false).limits;
+		return limits.parallel && limits.maxConcurrent > 1 ? "parallel" : "sequential";
+	} catch {
+		return "sequential";
+	}
 }
 
 export default function piSubagent(pi: ExtensionAPI) {
@@ -171,7 +204,11 @@ export default function piSubagent(pi: ExtensionAPI) {
 	// whether this process can honour one, and mid-run is the one moment it cannot ask (see stop-api.ts).
 	publishStopApi();
 
-	pi.registerTool({
+	// The batch scheduling in force at registration. pi copies `executionMode` into its own tool object when the
+	// tool is registered, so following `subagent.parallel` after a config edit means re-registering this same
+	// definition (`before_agent_start`), not just rewriting the field.
+	let registeredMode = bootExecutionMode();
+	const subagentTool = defineTool({
 		name: "subagent",
 		label: "subagent",
 		// The three strings below are the shipped defaults unless `subagent.tool` rewords them, and their role
@@ -182,7 +219,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 		parameters,
 		prepareArguments: prepareRoleArgs,
 		prepareLoadout: applyDeclaredDescription,
-		executionMode: "sequential",
+		executionMode: registeredMode,
 		// The tool draws its own call title and result block, so the report is rendered instead of
 		// falling back to the raw result text (see render.ts).
 		renderCall: (args, theme, context) => renderSubagentCall(args, theme, { argsComplete: context?.argsComplete }),
@@ -215,8 +252,6 @@ export default function piSubagent(pi: ExtensionAPI) {
 
 			// Child model: the session's model, unless the human pinned subagent.model in the config.
 			const pin = resolveModelPin(limits.model, ctx.modelRegistry, ctx.model, (text) => ctx.ui.notify(text, "warning"));
-			const model = pin.model;
-			const overridden = pin.overridden;
 
 			const controller = new AbortController();
 			const parentSignal = signal ?? ctx.signal;
@@ -224,113 +259,142 @@ export default function piSubagent(pi: ExtensionAPI) {
 			else parentSignal?.addEventListener("abort", () => controller.abort(), { once: true });
 
 			const startedAt = Date.now();
-			claimGuard({ callId: toolCallId, role: role.name, defaulted, startedAt, abort: () => controller.abort() });
-			// The same run, addressable by a client that is not this extension. Registered beside the guard, not
-			// after it: a child the guard will not start is a child nothing should be able to stop.
-			const liveRun = registerRun({
-				callId: toolCallId,
-				role: role.name,
-				task: args.task,
-				startedAt,
-				abort: () => controller.abort(),
-				// The question, asked in whatever room the run is in: a real dialog in a terminal, an
-				// `extension_ui_request` under an RPC client. Same helper shape as the budget offer's.
-				askStop: createStopAsker({ hasUI: ctx.hasUI, ui: ctx.ui, signal: controller.signal }),
-			});
-
-			// The ceiling itself is enforced where the nested calls actually run (`child.ts`, on the child's own
-			// tool counter); the parent only tallies to report the number on the card.
-			const tally = { calls: 0 };
-			const host: ShimHost = {
-				parentCallId: toolCallId,
-				executeTool: ctx.executeTool,
-				onNestedCall: () => {
-					tally.calls++;
-				},
-			};
-			const shims = buildShims(ctx.tools, roleForRun, host, limits);
-			const shimNames = shims.map((shim) => shim.name);
-			// The child's own model, thinking level and sampling params — decided where it has always been decided,
-			// after the guard is claimed (see child-request.ts for why the two halves are not one call).
-			const childRequest = resolveChildRequest({
-				role: roleForRun,
-				sessionModel: model,
-				overridden,
-				sessionThinkingLevel: ctx.thinkingLevel ?? "off",
-				onWarning: (text) => ctx.ui.notify(text, "warning"),
-			});
-			const childModel = childRequest.label;
-			const childLevel = childRequest.thinkingLevel;
-			const thinkingText = childRequest.thinking;
-			const samplingText = childRequest.sampling;
+			// Admission comes first, and its claim is synchronous: when the model issues several `subagent` calls in
+			// one message, every sibling has claimed its share before `context-pool.ts` settles anything — the cap,
+			// the one-writable rule, an equal split of the unreserved context pool. A refusal is an error the model
+			// reads; an admitted child waits no longer than the rest of this tick.
+			const admission = admitChild(
+				{ callId: toolCallId, writable: isWritableRole(roleForRun), modelWindow: pin.model.contextWindow ?? 0, signal: controller.signal },
+				{ enabled: limits.parallel, maxConcurrent: Math.max(1, limits.maxConcurrent), poolTokens: limits.poolTokens, minChildTokens: limits.minChildContextTokens },
+			);
+			// Everything from the claim to the report lives in one `try`: a shim set that resolves to nothing or a
+			// lost model must not leave the guard held or the context reserved, and with several children running
+			// a leaked reservation would shrink every sibling and every child after them.
+			let claimed = false;
+			let liveRun: LiveRunHandle | undefined;
+			let heartbeat: ReturnType<typeof setInterval> | undefined;
 			// A granted extension goes on the live card, so a run that got more rope looks like one.
 			let ceiling: CeilingReport | undefined;
 			let latest: RunProgress = { turns: 0, toolCalls: 0, elapsedMs: 0, phase: "thinking", generated: { outputTokens: 0, ms: 0 } };
 			/** Whether the last thing the frontend was told was an ended response, which is what the floor must let through once. */
 			let endedSent = false;
 			let lastEmitAt = 0;
-			const emitProgress = (force = false) => {
-				if (!onUpdate) return;
-				const now = Date.now();
-				// The floor is the child's own live cadence, not the idle heartbeat: `child.ts` already decides *when*
-				// a snapshot is worth sending, and a second throttle at 2 s here would drop every streaming sample a
-				// frontend needs in order to tell one speed from the next.
-				if (!force && now - lastEmitAt < LIVE_PROGRESS_TICK_MS) return;
-				lastEmitAt = now;
-				onUpdate({
-					content: [{ type: "text", text: formatProgress(latest, shims.length) }],
-					details: progressDetails(latest, {
-						role: role.name,
-						roleDefaulted: defaulted,
-						task: args.task,
-						model: childModel,
-						thinking: thinkingText,
-						sampling: samplingText,
-						shimTools: shimNames,
-						nestedCalls: tally.calls,
-						ceiling,
-					}),
-				});
-			};
-			// A child that thinks for minutes without a tool event must still be heard from, or its card
-			// sits on a "no activity" placeholder for the whole run.
-			const heartbeat = setInterval(() => emitProgress(true), PROGRESS_TICK_MS);
-			heartbeat.unref?.();
-
-			// A spent budget is a question before it is a verdict: one dialog per run, and only an explicit "Extend"
-			// answer raises it. Switched off, or with no UI, nothing is asked and the ceiling lands exactly as it did
-			// before this existed. The rungs are the config's (`subagent.extendOptions`), settled once per call, and a
-			// rung the human chose from the session menu is what the *next* run is granted without being asked — once,
-			// on that run's own base, so no run's ceiling is inherited by any other (`budget/session-budget.ts`).
-			const onCeiling = limits.askToExtend
-				? createCeilingBroker({
-						hasUI: ctx.hasUI,
-						ui: ctx.ui,
-						signal: controller.signal,
-						steps: resolveExtensionSteps(limits.extendOptions, limits.disableExtendTurns),
-						session: currentSessionBudget(),
-						onOutcome: (reason, answer) => {
-							if (answer.outcome !== "granted" || !answer.grant) return;
-							ceiling = {
-								reason,
-								outcome: "granted",
-								turns: answer.grant.turns,
-								minutes: answer.grant.minutes,
-								remembered: answer.remembered,
-								autoApplied: answer.autoApplied,
-							};
-							emitProgress(true);
-						},
-					})
-				: undefined;
-
 			try {
+				// A refusal — the cap, a second writable, no context left in the pool — lands here as an error,
+				// before anything was claimed or reserved.
+				const share = await admission;
+				// The second check against the live count: a call admitted at the edge of a race still cannot pass
+				// the cap or overlap a writable child that slipped in between the wave and this line.
+				claimGuard(
+					{ callId: toolCallId, role: role.name, defaulted, writable: isWritableRole(roleForRun), startedAt, abort: () => controller.abort() },
+					limits.parallel ? Math.max(1, limits.maxConcurrent) : 1,
+				);
+				claimed = true;
+				// The same run, addressable by a client that is not this extension. Registered beside the guard, not
+				// after it: a child the guard will not start is a child nothing should be able to stop.
+				const liveRunHandle = registerRun({
+					callId: toolCallId,
+					role: role.name,
+					task: args.task,
+					startedAt,
+					abort: () => controller.abort(),
+					// The question, asked in whatever room the run is in: a real dialog in a terminal, an
+					// `extension_ui_request` under an RPC client. Same helper shape as the budget offer's.
+					askStop: createStopAsker({ hasUI: ctx.hasUI, ui: ctx.ui, signal: controller.signal }),
+				});
+				liveRun = liveRunHandle;
+
+				// The ceiling itself is enforced where the nested calls actually run (`child.ts`, on the child's own
+				// tool counter); the parent only tallies to report the number on the card.
+				const tally = { calls: 0 };
+				const host: ShimHost = {
+					parentCallId: toolCallId,
+					executeTool: ctx.executeTool,
+					onNestedCall: () => {
+						tally.calls++;
+					},
+				};
+				const shims = buildShims(ctx.tools, roleForRun, host, limits);
+				const shimNames = shims.map((shim) => shim.name);
+				// The child's own model, thinking level and sampling params — decided where it has always been decided,
+				// after the guard is claimed (see child-request.ts for why the two halves are not one call). The pool's
+				// cap then lands on the clone that request returns, never on the parent session's own model object.
+				const childRequest = resolveChildRequest({
+					role: roleForRun,
+					sessionModel: pin.model,
+					overridden: pin.overridden,
+					sessionThinkingLevel: ctx.thinkingLevel ?? "off",
+					onWarning: (text) => ctx.ui.notify(text, "warning"),
+				});
+				const model = withContextCap(childRequest.model, share);
+				if (model !== childRequest.model) {
+					ctx.ui.notify(`[subagent] ${role.name} starts on a ${share}-token context window (subagent.poolTokens)`, "info");
+				}
+				const childModel = childRequest.label;
+				const childLevel = childRequest.thinkingLevel;
+				const thinkingText = childRequest.thinking;
+				const samplingText = childRequest.sampling;
+				const emitProgress = (force = false) => {
+					if (!onUpdate) return;
+					const now = Date.now();
+					// The floor is the child's own live cadence, not the idle heartbeat: `child.ts` already decides *when*
+					// a snapshot is worth sending, and a second throttle at 2 s here would drop every streaming sample a
+					// frontend needs in order to tell one speed from the next.
+					if (!force && now - lastEmitAt < LIVE_PROGRESS_TICK_MS) return;
+					lastEmitAt = now;
+					onUpdate({
+						content: [{ type: "text", text: formatProgress(latest, shims.length) }],
+						details: progressDetails(latest, {
+							role: role.name,
+							roleDefaulted: defaulted,
+							task: args.task,
+							model: childModel,
+							thinking: thinkingText,
+							sampling: samplingText,
+							shimTools: shimNames,
+							nestedCalls: tally.calls,
+							ceiling,
+						}),
+					});
+				};
+				// A child that thinks for minutes without a tool event must still be heard from, or its card
+				// sits on a "no activity" placeholder for the whole run.
+				heartbeat = setInterval(() => emitProgress(true), PROGRESS_TICK_MS);
+				heartbeat.unref?.();
+
+				// A spent budget is a question before it is a verdict: one dialog per run, and only an explicit "Extend"
+				// answer raises it. Switched off, or with no UI, nothing is asked and the ceiling lands exactly as it did
+				// before this existed. The rungs are the config's (`subagent.extendOptions`), settled once per call, and a
+				// rung the human chose from the session menu is what the *next* run is granted without being asked — once,
+				// on that run's own base, so no run's ceiling is inherited by any other (`budget/session-budget.ts`).
+				const onCeiling = limits.askToExtend
+					? createCeilingBroker({
+							hasUI: ctx.hasUI,
+							ui: ctx.ui,
+							signal: controller.signal,
+							steps: resolveExtensionSteps(limits.extendOptions, limits.disableExtendTurns),
+							session: currentSessionBudget(),
+							onOutcome: (reason, answer) => {
+								if (answer.outcome !== "granted" || !answer.grant) return;
+								ceiling = {
+									reason,
+									outcome: "granted",
+									turns: answer.grant.turns,
+									minutes: answer.grant.minutes,
+									remembered: answer.remembered,
+									autoApplied: answer.autoApplied,
+								};
+								emitProgress(true);
+							},
+						})
+					: undefined;
+
 				const result = await runChild({
 					role: roleForRun,
 					task: args.task,
 					cwd: ctx.cwd,
 					agentDir: getAgentDir(),
-					model: childRequest.model,
+					model,
 					thinkingLevel: childLevel,
 					tools: shims,
 					maxCalls: limits.maxCalls,
@@ -368,19 +432,27 @@ export default function piSubagent(pi: ExtensionAPI) {
 					activity: latest.lastTool ?? "reported",
 					// Taken here rather than at the moment of the stop, so a human who clicked just as the child
 					// reported still gets their words read by the parent instead of a run that looks self-ended.
-					stoppedBy: liveRun.takeStop(),
+					stoppedBy: liveRun?.takeStop(),
 				});
 			} finally {
-				clearInterval(heartbeat);
+				if (heartbeat) clearInterval(heartbeat);
 				// Nothing of this run may still be waiting now that it has ended: a ceiling or stop dialog left open
 				// would answer a question no run is asking, and the ceiling's answer can now write the session budget
 				// (`ceiling.ts`), so a late click would authorise every later run. Aborting dismisses them.
 				controller.abort();
-				releaseGuard(toolCallId);
-				liveRun.release();
+				// The reservation goes back whether this child ran, was refused, or died on the way in —
+				// `releaseShare` on a call that reserved nothing is a no-op.
+				releaseShare(toolCallId);
+				if (claimed) {
+					releaseGuard(toolCallId);
+					liveRun?.release();
+				}
 			}
 		},
 	});
+	// Registered once here; `before_agent_start` registers this same definition again only when `subagent.parallel`
+	// changed, because pi copies the execution mode into its own tool object when the tool is registered.
+	pi.registerTool(subagentTool);
 
 	// Hidden from the model when the config turns the extension off — a tool the human cannot answer
 	// for should not be offered at all.
@@ -391,6 +463,17 @@ export default function piSubagent(pi: ExtensionAPI) {
 		// A process-global holder: `prepareLoadout` is handed the tool set, never a cwd. Same shape as
 		// `setConfiguredDefaultRole` below, and one session per process is what pi gives us.
 		declaration = declare(loaded);
+		// The batch scheduling follows the config without a restart: pi snapshots `executionMode` when the tool is
+		// registered, so a change re-registers this same definition (which replaces the entry and refreshes the
+		// tool registry). Whether calls *actually* arrive together is the harness's choice; the cap, the writable
+		// rule and the pool are enforced in `execute` either way, so a session that never re-registers is safe,
+		// just serial.
+		const mode: ExecutionMode = loaded.limits.parallel && loaded.limits.maxConcurrent > 1 ? "parallel" : "sequential";
+		if (mode !== registeredMode) {
+			subagentTool.executionMode = mode;
+			pi.registerTool(subagentTool);
+			registeredMode = mode;
+		}
 		const active = pi.getActiveTools();
 		const has = active.includes("subagent");
 		if (!loaded.limits.enabled && has) pi.setActiveTools(active.filter((name) => name !== "subagent"));
@@ -408,9 +491,10 @@ export default function piSubagent(pi: ExtensionAPI) {
 		currentSessionBudget().clear();
 	});
 
+	// Every child of this session is the session's to end: a shutdown aborts all that run, not just the first.
 	pi.on("session_shutdown", () => {
 		currentSessionBudget().clear();
-		currentGuard()?.abort();
+		for (const guard of runningGuards()) guard.abort();
 	});
 
 	/**
@@ -445,7 +529,8 @@ export default function piSubagent(pi: ExtensionAPI) {
 				return;
 			}
 			if (section === "status") {
-				ctx.ui.notify(`[subagent] ${formatRunning(currentGuard())}`, "info");
+				const pool = loaded.limits.poolTokens > 0 ? ` · pool: ${reservedTokens()} of ${loaded.limits.poolTokens} context tokens reserved` : "";
+				ctx.ui.notify(`[subagent] ${formatRunning(runningGuards())}${pool}`, "info");
 				return;
 			}
 			// The one ceiling answer that is not in the config file. `ceiling.ts` sets it from its session menu, so this
@@ -491,7 +576,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 						pin: reference ? { reference, resolution: resolveChildModel(reference, ctx.modelRegistry, ctx.model) } : undefined,
 						parentTools: pi.getActiveTools(),
 						sessionDir: ctx.sessionManager.getSessionDir(),
-						running: currentGuard(),
+						running: runningGuards(),
 						sessionBudget: currentSessionBudget().get(),
 					},
 					section,

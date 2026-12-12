@@ -49,6 +49,18 @@ export interface Role {
 
 const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", "bash"] as const;
 
+/**
+ * Whether a role's child may change the world beyond the context: `"*"` (the parent's whole set, edits
+ * included), or any named tool outside {@link READ_ONLY_TOOLS}. `bash` stays on the read-only side because
+ * that is the existing convention — the explore role has always been called read-only while holding it, and
+ * what a command may do is the parent gate's question, not the role table's. A tool this file has never heard
+ * of (an MCP write tool, say) counts as writable: unknown is treated as dangerous, which is the direction the
+ * parallel rule needs (at most one such child runs at a time — `subagent.parallel`).
+ */
+export function isWritableRole(role: Role): boolean {
+	return role.allowTools.includes("*") || role.allowTools.some((tool) => !(READ_ONLY_TOOLS as readonly string[]).includes(tool));
+}
+
 export const ROLES: Record<RoleName, Role> = {
 	explore: {
 		name: "explore",

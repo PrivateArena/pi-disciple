@@ -11,7 +11,7 @@
  * Pure string building; `index.ts` decides whether to inject it.
  */
 
-import { MAX_LISTED_ROLES, ROLES, type RoleId, type RoleTable } from "./roles.ts";
+import { MAX_LISTED_ROLES, ROLES, isWritableRole, type RoleId, type RoleTable } from "./roles.ts";
 
 /** Section name in pi's structured system prompt (`^[a-z][a-z0-9_-]*$`). */
 export const DELEGATION_SECTION = "delegation";
@@ -28,6 +28,8 @@ export interface DelegationPromptInput {
 	defaultRole: RoleId;
 	/** The effective table, so a role added under `subagent.roles` is described to the model too. */
 	roles?: RoleTable;
+	/** `subagent.parallel` as the config settled it: one line turns "one at a time" into the multi-call rule. */
+	parallel?: { enabled: boolean; maxConcurrent: number };
 }
 
 /** One line per role, named the way the tool accepts them. */
@@ -36,14 +38,22 @@ function roleLines(defaultRole: RoleId, roles: RoleTable): string[] {
 	const listed = names.slice(0, MAX_LISTED_ROLES); // the word budget is a real limit, and an unnamed role is unhelpful to list
 	const lines = listed.map((name) => {
 		const role = roles[name];
-		const tools = role.allowTools.includes("*") ? "may edit" : "reads only";
+		// The same rule the parallel admission uses: a role is writable when its tools say so, not only when
+		// they say `"*"` — a hand-made role naming `edit` can write too, and the concurrency line says so.
+		const tools = isWritableRole(role) ? "may edit" : "reads only";
 		return `- ${name}: ${role.description.toLowerCase()} (${tools})${name === defaultRole ? " — what an unnamed call gets" : ""}`;
 	});
 	if (names.length > listed.length) lines.push(`- ${names.length - listed.length} more role(s) defined by the config: ${names.slice(MAX_LISTED_ROLES).join(", ")}`);
 	return lines;
 }
 
-export function buildDelegationSection({ defaultRole, roles = ROLES }: DelegationPromptInput): string {
+export function buildDelegationSection({ defaultRole, roles = ROLES, parallel }: DelegationPromptInput): string {
+	const concurrencyLine = parallel?.enabled
+		// The multi-call rule, in one line: how to fan out, and the one conflict the harness will not absorb —
+		// two children writing. A call past the cap or the writable rule is refused, and this is where the model
+		// learns that before it pays for the call.
+		? `- the call blocks; up to ${parallel.maxConcurrent} children run together when you issue several \`subagent\` calls in ONE message — all of them read-only roles, or exactly one writable role with the rest read-only; a call past the cap or a second writable child is refused, not queued; the child's own calls go through this session's permission checks;`
+		: "- the call blocks, and one runs at a time; the child's own calls go through this session's permission checks;";
 	return [
 		"Delegate the work you would otherwise do by filling your own context.",
 		"Reach for `subagent` when:",
@@ -60,7 +70,7 @@ export function buildDelegationSection({ defaultRole, roles = ROLES }: Delegatio
 		// child's words into the next child's task, which is parent output tokens per hop and a second, worse copy of
 		// a report the session already holds.
 		"- a previous child's report is a path, not a paragraph: hand over its result's `report:` line, never re-typed text;",
-		"- the call blocks, and one runs at a time; the child's own calls go through this session's permission checks;",
+		concurrencyLine,
 		"- roles:",
 		...roleLines(defaultRole, roles).map((line) => `  ${line}`),
 	].join("\n");

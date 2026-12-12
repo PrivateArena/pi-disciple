@@ -123,6 +123,8 @@ export interface LiveRun {
 export interface StopQuestion {
 	role: string;
 	task: string;
+	/** The address of this run — the id a client stops by, and the one the dialog names when a sibling runs. */
+	callId: string;
 	/** Seconds the child has already been running. */
 	elapsedSeconds: number;
 	/** The sentence that will reach the parent if the answer is yes. */
@@ -200,6 +202,7 @@ export function stopQuestion(run: LiveRun, reason: string, now = Date.now()): St
 	return {
 		role: run.role,
 		task: run.task,
+		callId: run.callId,
 		elapsedSeconds: Math.max(0, Math.round((now - run.startedAt) / 1000)),
 		reason,
 	};

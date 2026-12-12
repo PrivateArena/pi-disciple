@@ -162,12 +162,23 @@ describe("/subagentc config view", () => {
 		expect(buildConfigView(input(), "roles")).not.toContain("request: thinking");
 	});
 
-	it("shows the running child, and says what \"none\" means", () => {
-		const view = buildConfigView(input({ running: { callId: "c1", role: "explore", startedAt: 1_000, abort: () => undefined }, now: 46_000 }));
+	it("shows the running children, and says what \"none\" means", () => {
+		const view = buildConfigView(input({ running: [{ callId: "c1", role: "explore", startedAt: 1_000, abort: () => undefined }], now: 46_000 }));
 		expect(view).toContain("running: explore for 45s (call c1)");
 		expect(buildConfigView(input())).toContain("running: none");
 		expect(formatRunning(undefined)).toContain("only ever filled during a run");
-		expect(formatRunning({ callId: "c2", role: "general-purpose", defaulted: true, startedAt: 1_000, abort: () => undefined }, 2_000)).toContain("general-purpose (default role) for 1s");
+		expect(formatRunning([{ callId: "c2", role: "general-purpose", defaulted: true, startedAt: 1_000, abort: () => undefined }], 2_000)).toContain("general-purpose (default role) for 1s");
+		// With `subagent.parallel` there is a roster, each id addressable by a stopping client.
+		const both = formatRunning(
+			[
+				{ callId: "c1", role: "explore", startedAt: 1_000, abort: () => undefined },
+				{ callId: "c2", role: "general-purpose", writable: true, startedAt: 2_000, abort: () => undefined },
+			],
+			46_000,
+		);
+		expect(both).toContain("running 2 children:");
+		expect(both).toContain("explore for 45s (call c1)");
+		expect(both).toContain("general-purpose (writable) for 44s (call c2)");
 	});
 
 	it("prints one section on its own", () => {

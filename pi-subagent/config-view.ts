@@ -64,7 +64,7 @@ export interface ConfigViewInput {
 	/** Tools the parent can call right now — what a role's `"*"` expands to. */
 	parentTools: readonly string[];
 	sessionDir: string;
-	running?: RunGuard;
+	running?: readonly RunGuard[];
 	/**
 	 * The session's remembered ceiling budget (`budget/session-budget.ts`), when a human chose one. Not config: the
 	 * view reports it because a run can be extended by a figure no file says.
@@ -184,6 +184,22 @@ function limitsSection(input: ConfigViewInput): string[] {
 		],
 		["maxTurns", `${limits.maxTurns} (a ceiling: a role gets min(role.maxTurns, this))`],
 		["timeoutMinutes", `${limits.timeoutMinutes} (a ceiling: a role gets min(role.timeoutMinutes, this))`],
+		[
+			"parallel",
+			limits.parallel
+				? `yes — several subagent calls in one message run together, up to ${limits.maxConcurrent} at once (subagent.maxConcurrent), at most one of them a writable role; a second writable or an over-cap call is refused`
+				: "no — one child at a time; a second subagent call fails while one runs (subagent.parallel)",
+		],
+		[
+			"maxConcurrent",
+			`${limits.maxConcurrent} ${limits.parallel ? "children at once" : "(inert while subagent.parallel is off)"} — a call past the cap names the roster it must wait behind`,
+		],
+		[
+			"poolTokens",
+			limits.poolTokens > 0
+				? `${limits.poolTokens} — the children's own context budget; concurrent children split what running children have not reserved, each also capped by its model's window, none below subagent.minChildContextTokens (${limits.minChildContextTokens}) under which the call is refused`
+				: "0 — no context budget: every child keeps the model's own contextWindow",
+		],
 		["maxResultBytes", `${limits.maxResultBytes} (${formatBytes(limits.maxResultBytes)}) — the report comes back whole up to this; beyond it the head is sent and the full report is written next to the transcript as <id>.report.md`],
 		[
 			"maxCalls",
@@ -313,7 +329,9 @@ function runtimeSection(input: ConfigViewInput): string[] {
 	return [
 		`transcripts: ${childSessionDir(input.sessionDir)} · keeps the newest ${input.limits.keepTranscripts} per role dir`,
 		`nested calls: ${input.limits.maxCalls} per child, from subagent.maxCalls (further calls are rejected; pi keeps the parent's record of the first ${PI_NESTED_CALL_RECORD_LIMIT}) · forbidden in children: ${FORBIDDEN_CHILD_TOOLS.join(", ")}`,
-		`one child at a time: a second subagent call fails while one runs (globalThis guard, run.ts)`,
+		input.limits.parallel
+			? `parallel: up to ${input.limits.maxConcurrent} children at once (subagent.parallel); at most one writable role, the rest read-only; a call past either rule is refused (context-pool.ts)`
+			: `one child at a time: a second subagent call fails while one runs (globalThis guard, run.ts)`,
 		`delegation prompt: ${input.limits.delegationPrompt ? "on — a <delegation> system prompt section states when to hand work to a child (subagent.delegationPrompt)" : "off — subagent.delegationPrompt: false"}`,
 		`budget extension: ${input.limits.askToExtend ? `on — a spent budget asks the human once per run (${extensionLadder(input.limits)}), or grants the session's remembered rung without asking` : "off — subagent.askToExtend: false"}`,
 	];
@@ -335,12 +353,18 @@ function statusSection(input: ConfigViewInput): string[] {
 	return [formatRunning(input.running, input.now)];
 }
 
-/** One line about what is running now — `/subagentc status` shows nothing but this. */
-export function formatRunning(running: RunGuard | undefined, now: number = Date.now()): string {
-	if (!running) return "running: none (the tool is blocking, so this line is only ever filled during a run)";
-	const seconds = Math.max(0, Math.round((now - running.startedAt) / 1000));
-	const role = `${running.role}${running.defaulted ? " (default role)" : ""}`;
-	return `running: ${role} for ${seconds}s (call ${running.callId}) · Esc/Ctrl-C aborts the whole turn, while a client that can name a call stops this one by that id`;
+/**
+ * One line about what is running now — `/subagentc status` shows nothing but this. With `subagent.parallel` on
+ * there can be more than one child, and a client that stops one needs every id in view to stop the right one.
+ */
+export function formatRunning(running: readonly RunGuard[] | undefined, now: number = Date.now()): string {
+	if (!running?.length) return "running: none (the tool is blocking, so this line is only ever filled during a run)";
+	const parts = running.map((guard) => {
+		const seconds = Math.max(0, Math.round((now - guard.startedAt) / 1000));
+		return `${guard.role}${guard.writable ? " (writable)" : ""}${guard.defaulted ? " (default role)" : ""} for ${seconds}s (call ${guard.callId})`;
+	});
+	const head = running.length === 1 ? "running:" : `running ${running.length} children:`;
+	return `${head} ${parts.join(" · ")} · Esc/Ctrl-C aborts the whole turn, while a client that can name a call stops one by that id`;
 }
 
 function filesSection(input: ConfigViewInput): string[] {

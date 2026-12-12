@@ -140,6 +140,7 @@ describe("asking", () => {
 		expect(question).toEqual({
 			role: "explore",
 			task: "read the repo",
+			callId: "call_root",
 			elapsedSeconds: Math.max(0, Math.round((Date.now() - 1_000) / 1000)),
 			reason: "Stopped by user with note: I did it myself",
 		});
