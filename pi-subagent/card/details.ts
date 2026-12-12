@@ -13,6 +13,7 @@ import type { ChildResult, RunPhase } from "../child.ts";
 import type { GenerationStats } from "../child-messages.ts";
 import type { ReasoningTrail } from "../reasoning.ts";
 import type { StreamProgress } from "../streaming.ts";
+import type { SubagentContextUsage } from "../context-usage.ts";
 import type { CeilingReport } from "../budget/ceiling-vocabulary.ts";
 import type { ReportReason, ReportSource } from "../final-report.ts";
 import { clip, roleDisplayName, taskLabel } from "../labels.ts";
@@ -152,6 +153,14 @@ export interface SubagentDetails extends SubagentCardFields {
 	 * pre-formatted, for a frontend that prints the string rather than doing arithmetic.
 	 */
 	usage?: Usage;
+	/**
+	 * How full the child's own context window is — `tokens` of `contextWindow`, and the percent between them. A
+	 * child cannot compact (`child.ts` starts it with compaction off), so this is the one figure that says how much
+	 * room a long run has left, and it is a different question from {@link usage}, which is the whole bill of a run
+	 * that re-sends its prompt every turn. Absent when the runtime gives no reading; `tokens` and `percent` are
+	 * `null` when pi knows the window but not yet what is in it (`context-usage.ts`).
+	 */
+	contextUsage?: SubagentContextUsage;
 	/**
 	 * The child's transcript. Reported while the run is live too, and absent until pi has actually written the file
 	 * — a path invented here is a path a human clicks on.

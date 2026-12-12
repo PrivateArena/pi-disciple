@@ -11,15 +11,19 @@ import type { RunProgress } from "../child.ts";
 import type { CeilingReport } from "../budget/ceiling-vocabulary.ts";
 import type { RoleId } from "../roles.ts";
 import { cardFields, formatRate, type SubagentDetails } from "./details.ts";
+import { formatContextUsage } from "../context-usage.ts";
 
 export function formatProgress(progress: RunProgress, toolCount: number): string {
 	const rate = formatRate(progress.generated, progress.stream);
+	const ctx = formatContextUsage(progress.contextUsage);
 	return (
 		`subagent running · turn ${progress.turns} · ${progress.toolCalls} calls · ` +
 		`${progress.lastTool ?? "thinking"} · ${Math.round(progress.elapsedMs / 1000)}s · ${toolCount} tools` +
 		// The speed is the one number a running child cannot be asked for by reading a file, and the reason the
 		// live sample exists: without it a card is silent about a child that is writing at forty tokens a second.
-		(rate ? ` · ${rate}` : "")
+		(rate ? ` · ${rate}` : "") +
+		// The room left is the other one: a child cannot compact, so how full its window is how long it has.
+		(ctx ? ` · ${ctx}` : "")
 	);
 }
 
@@ -62,6 +66,7 @@ export function progressDetails(progress: RunProgress, host: ProgressContext): S
 		// rather than one response late (`streaming.ts`); and the running bill, which used to appear only at the end.
 		stream: progress.stream,
 		usage: progress.usage,
+		contextUsage: progress.contextUsage,
 		childSessionFile: progress.childSessionFile,
 		turnLogFile: progress.turnLogFile,
 		ceiling: host.ceiling,

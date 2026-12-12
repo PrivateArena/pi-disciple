@@ -19,6 +19,7 @@ import type { Exit } from "./run-exit.ts";
 import { formatCeiling, formatDuration, roleDisplayName, taskBody } from "./labels.ts";
 import { clipTail } from "./streaming.ts";
 import { formatRate } from "./card/details.ts";
+import { formatContextUsage } from "./context-usage.ts";
 import { configuredDefaultRole, type RoleId } from "./roles.ts";
 import type { SubagentDetails } from "./card/details.ts";
 
@@ -44,16 +45,20 @@ export function formatTokenCount(usage: Usage | undefined): string {
 export const STREAM_LINE_CHARS = 120;
 
 /**
- * `(4 turns, 7 tool uses, 4.2k token, 62 t/s)` — the parenthetical of the status sentence, "" when empty.
+ * `(4 turns, 7 tool uses, 4.2k token, 62 t/s, ctx 43%)` — the parenthetical of the status sentence, "" when empty.
  *
  * The token total comes from `result.usage` when the caller passes one, else from `details.tokens`:
  * pi's `ToolExecutionComponent` hands a renderer only `{ content, details }`, so `usage` is there for
  * the model and absent for the card. The speed comes from the same rule the webview card divides
  * (`card/details.ts::formatRate`), so the two surfaces divide the same pair — though a card that windows the
  * figure over a trailing span of generation time will, correctly, print a number that moves differently.
+ *
+ * `ctx` is the share of the *window* in use, which is not the bill above it: the total re-counts a prompt sent
+ * every turn, the window counts it once. A child cannot compact, so this is the figure that says how much of the
+ * run is left, and it is why it comes last — the sentence already said what happened, this says what is next.
  */
 export function formatRunStats(
-	details: { turns: number; toolCalls: number; tokens?: string; generated?: SubagentDetails["generated"]; stream?: SubagentDetails["stream"] },
+	details: { turns: number; toolCalls: number; tokens?: string; generated?: SubagentDetails["generated"]; stream?: SubagentDetails["stream"]; contextUsage?: SubagentDetails["contextUsage"] },
 	usage: Usage | undefined,
 ): string {
 	const parts: string[] = [];
@@ -63,6 +68,8 @@ export function formatRunStats(
 	if (tokens) parts.push(tokens);
 	const rate = formatRate(details.generated, details.stream);
 	if (rate) parts.push(rate);
+	const ctx = formatContextUsage(details.contextUsage);
+	if (ctx) parts.push(ctx);
 	return parts.length ? ` (${parts.join(", ")})` : "";
 }
 

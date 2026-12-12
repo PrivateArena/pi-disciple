@@ -373,6 +373,16 @@ describe("result mapping", () => {
 		).toBe("subagent running · turn 0 · 0 calls · thinking · 3s · 5 tools · ~400 t/s");
 	});
 
+	it("puts the room left in the context window on the progress line", () => {
+		const base = { turns: 2, toolCalls: 1, elapsedMs: 9_000, phase: "thinking" as const };
+		expect(formatProgress({ ...base, contextUsage: { tokens: 172_000, contextWindow: 200_000, percent: 86 } }, 5)).toBe(
+			"subagent running · turn 2 · 1 calls · thinking · 9s · 5 tools · ctx 86%",
+		);
+		// A window the runtime cannot fill in is no figure to print — never `ctx 0%` for a reading that is missing.
+		expect(formatProgress({ ...base, contextUsage: { tokens: null, contextWindow: 200_000, percent: null } }, 5)).not.toContain("ctx");
+		expect(formatProgress(base, 5)).not.toContain("ctx");
+	});
+
 	it("leaves the response in flight off the settled card", () => {
 		// A finished run has nothing streaming, and a frontend that drew the live line from a stale field would
 		// be showing a child that no longer exists.
@@ -391,6 +401,15 @@ describe("result mapping", () => {
 		expect(settled.details.usage?.totalTokens).toBe(15);
 		// A run that reported nothing prints no number rather than a zero.
 		expect(composeResult(child({}), "explore", 20_000, 5_000).details.usage).toBeUndefined();
+	});
+
+	it("keeps how full the child's window got on the settled card", () => {
+		const contextUsage = { tokens: 184_000, contextWindow: 200_000, percent: 92 };
+		const settled = composeResult(child({ contextUsage }), "explore", 20_000, 5_000);
+		// How close a run came is the difference between a thin report and a cut-off one, and a card that lost the
+		// figure when the run ended could not tell them apart afterwards.
+		expect(settled.details.contextUsage).toEqual(contextUsage);
+		expect(composeResult(child({}), "explore", 20_000, 5_000).details.contextUsage).toBeUndefined();
 	});
 });
 

@@ -38,6 +38,8 @@ interface Spy {
 	release?: () => void;
 	/** What the tool-less final turn answers with, when one is asked. */
 	finalText?: string;
+	/** What the runtime's own projection says about the window — absent means the runtime has no such method. */
+	contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
 }
 
 function stubSession(spy: Spy, behaviour: "answer" | "hang" | "throw" = "answer") {
@@ -56,6 +58,9 @@ function stubSession(spy: Spy, behaviour: "answer" | "hang" | "throw" = "answer"
 		sessionFile: "/tmp/child.jsonl",
 		sessionManager: { getSessionId: () => "child-1" },
 		messages,
+		// A runtime that has the method answers with its own projection; one that does not is what the reader's
+		// fallback exists for, and every existing stub is that runtime until a test says otherwise.
+		...(spy.contextUsage ? { getContextUsage: () => spy.contextUsage } : {}),
 		subscribe(listener: (event: never) => void) {
 			listeners.push(listener);
 			spy.emit = (event) => listener(event as never);
@@ -369,6 +374,43 @@ describe("the live card (phase, thinking, files)", () => {
 		expect(progress.every((p) => p.turnLogFile === undefined)).toBe(true);
 		// A thought with no text beside it is still a thought, and the only thing the card can show.
 		expect(result.reasoning).toEqual({ turns: [{ turn: 1, text: "no log here" }], truncated: false });
+	});
+
+	it("reports how full the child's window is, and keeps the reading for the settled card", async () => {
+		// pi's own projection: the number the parent's context meter is drawn from, so a human comparing the two is
+		// reading one arithmetic (`context-usage.ts`).
+		const spy: Spy = { disposed: false, aborted: false, steers: [], contextUsage: { tokens: 150_000, contextWindow: 200_000, percent: 75 } };
+		const progress: RunProgress[] = [];
+		const run = runChild({
+			...input({ onProgress: (p) => progress.push(p) }),
+			hardSlackMs: 60_000,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "room left? " }] } });
+		spy.release?.();
+		const result = await run;
+		expect(progress.at(-1)?.contextUsage).toEqual({ tokens: 150_000, contextWindow: 200_000, percent: 75 });
+		// The figure a reader of the finished run wants is how close it got, which is what the card loses without it.
+		expect(result.contextUsage).toEqual({ tokens: 150_000, contextWindow: 200_000, percent: 75 });
+	});
+
+	it("falls back to the billed size of the last response when the runtime reports no projection", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const progress: RunProgress[] = [];
+		const run = runChild({
+			...input({ onProgress: (p) => progress.push(p) }),
+			hardSlackMs: 60_000,
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "…" }] } });
+		spy.release?.();
+		const result = await run;
+		// 10 + 5, the stub's billed response, over the model the run was handed: the same numerator the overflow
+		// steer divides, which is the honest stand-in and not the run's bill.
+		expect(progress.at(-1)?.contextUsage).toEqual({ tokens: 15, contextWindow: 200_000, percent: 0 });
+		expect(result.contextUsage).toEqual({ tokens: 15, contextWindow: 200_000, percent: 0 });
 	});
 
 	it("moves the phase with the run: writing, calling, and the final report while it is being written", async () => {

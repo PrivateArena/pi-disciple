@@ -79,6 +79,13 @@ describe("duration and token formatting", () => {
 		expect(formatRunStats({ turns: 0, toolCalls: 0, generated: { outputTokens: 4, ms: 60_000 } }, undefined)).toBe("");
 	});
 
+	it("names the share of the context window in use, which is not the bill", () => {
+		// 4.2k token is what the run has paid for, prompt re-sent every turn included; ctx is how full the window is.
+		const run = { turns: 2, toolCalls: 1, tokens: "4.2k token", contextUsage: { tokens: 172_000, contextWindow: 200_000, percent: 86 } };
+		expect(formatRunStats(run, usage(4200))).toBe(" (2 turns, 1 tool use, 4.2k token, ctx 86%)");
+		expect(formatRunStats({ turns: 2, toolCalls: 1, contextUsage: { tokens: null, contextWindow: 200_000, percent: null } }, undefined)).toBe(" (2 turns, 1 tool use)");
+	});
+
 	it("reads the child's streaming text off the channel it is arriving on", () => {
 		const live = (stream: SubagentDetails["stream"]) => formatStreamLine({ ...details(), stream }, theme);
 		expect(live(undefined)).toBe("");
@@ -323,6 +330,7 @@ describe("progress details", () => {
 				reasoning: trail,
 				stream,
 				usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 1_500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				contextUsage: { tokens: 96_000, contextWindow: 200_000, percent: 48 },
 				childSessionFile: "/tmp/agent/sessions/subagent/child.jsonl",
 				turnLogFile: "/tmp/pi-subagent/run.jsonl",
 			},
@@ -336,6 +344,9 @@ describe("progress details", () => {
 		// only once the run had finished.
 		expect(update.usage?.totalTokens).toBe(1_500);
 		expect(update.tokens).toBe("1.5k token");
+		// And how full the child's window is, live: a child cannot compact, so this is the figure that says how
+		// much of the run is left, and it has to arrive before the run ends to be worth anything.
+		expect(update.contextUsage).toEqual({ tokens: 96_000, contextWindow: 200_000, percent: 48 });
 		// The paths the settled card already shows, while the child is still writing to them.
 		expect(update.childSessionFile).toBe("/tmp/agent/sessions/subagent/child.jsonl");
 		expect(update.turnLogFile).toBe("/tmp/pi-subagent/run.jsonl");

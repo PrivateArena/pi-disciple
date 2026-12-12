@@ -143,6 +143,9 @@ export function composeResult(
 			// The whole bill, on the settled card too: `tokens` is this number pre-formatted, and a frontend that
 			// draws its own card would otherwise show a running total and then lose it the moment the run ended.
 			usage: result.usage,
+			// The window on the settled card too: how close a child came is the difference between a thin report and
+			// one that was cut off, and a card that lost the figure at the moment the run ended could not tell them.
+			contextUsage: result.contextUsage,
 			childSessionFile: sessionFile,
 			childSessionId,
 			truncated: cut.truncated,

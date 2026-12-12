@@ -37,6 +37,7 @@ import {
 	type GenerationStats,
 	totalUsage,
 } from "./child-messages.ts";
+import { readContextUsage, type SubagentContextUsage } from "./context-usage.ts";
 import { callTextEvidence } from "./call-text.ts";
 import { createReasoningTrail, type ReasoningTrail } from "./reasoning.ts";
 import { createStreamTracker, type StreamProgress } from "./streaming.ts";
@@ -107,6 +108,11 @@ export interface RunProgress {
 	stream?: StreamProgress;
 	/** The child's bill so far, so a running card can say what the run has cost and not only how long it took. */
 	usage?: Usage;
+	/**
+	 * How full the child's context window is — the one figure that says how long a run that cannot compact has
+	 * left. Absent only when the runtime gives no reading (`context-usage.ts`), never zeroed out.
+	 */
+	contextUsage?: SubagentContextUsage;
 }
 
 export interface ChildResult {
@@ -117,6 +123,8 @@ export interface ChildResult {
 	childSessionFile?: string;
 	childSessionId?: string;
 	usage?: Usage;
+	/** The window as the last progress snapshot saw it, so a settled card says how close the run came. */
+	contextUsage?: SubagentContextUsage;
 	/** The same counters the live card was given, so a settled card can state the run's speed. */
 	generated?: GenerationStats;
 	error?: string;
@@ -294,6 +302,13 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 	let phase: RunPhase = "thinking";
 	/** When the card was last sent a snapshot, which is what bounds the live cadence (`tickLive`). */
 	let lastEmitAt = 0;
+	/**
+	 * The last reading of the child's window. Kept rather than recomputed per consumer, because a reading is worth
+	 * more stale than missing: pi rebuilds the projection on every call and a snapshot must never lose the figure
+	 * the card has been showing because one rebuild threw. Context only grows inside a run (compaction is off), so
+	 * the last good reading cannot understate it.
+	 */
+	let contextUsage: SubagentContextUsage | undefined;
 
 	// `emit` reads `phaseOf` and the trail declared below it: every call site of `emit` is a callback (the event
 	// subscriber, the ceiling clock, the end of the run), so all of them execute after those declarations — legal
@@ -301,6 +316,9 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 	const emit = () => {
 		phase = phaseOf();
 		lastEmitAt = Date.now();
+		// One projection rebuild per snapshot, never one per token: this is the moment a card learns how close to the
+		// wall the child is, which is the number a reader of a long run is watching for (`context-usage.ts`).
+		contextUsage = readContextUsage(session, input.model?.contextWindow) ?? contextUsage;
 		input.onProgress({
 			turns,
 			toolCalls,
@@ -314,6 +332,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			generated: generationStats(session.messages),
 			stream: live.sample(),
 			usage: totalUsage(session.messages),
+			contextUsage,
 		});
 	};
 	const contextWindow = input.model?.contextWindow ?? 0;
@@ -597,6 +616,9 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		childSessionId: safeSessionId(session),
 		usage: totalUsage(session.messages),
 		generated: generationStats(session.messages),
+		// The window the run ended on, so a settled card says how close a child came to the wall — which is how a
+		// run that came back thin reads differently from one that was cut off by its own context.
+		contextUsage,
 		error: errorText ?? (finalExit === "error" ? providerError : undefined),
 		reportSource: source,
 		...(reportReason ? { reportReason } : {}),
