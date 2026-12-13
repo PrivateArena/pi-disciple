@@ -796,6 +796,45 @@ describe("the report guarantee", () => {
 		expect(result.reportTail).toBeUndefined();
 	});
 
+	it("clears the label when the continuation finishes the seam on the same line", async () => {
+		// The shape the live model produces: the seam was a heading, the continuation is one sentence with no
+		// newline in it, so the joined document's last line is still that heading. Judging the whole would keep the
+		// label on a report the continuation had just finished.
+		const spy: Spy = {
+			disposed: false,
+			aborted: false,
+			steers: [],
+			finalText:
+				" The remaining sections cover the transport, the backpressure model, the metrics, and the rollout " +
+				"plan, none of which the run got to before its server closed the stream.",
+		};
+		const result = await runChild({
+			...input(),
+			sessionFactory: async () => {
+				spy.messages = cutReport(LONG_CUT);
+				return stubSession(spy);
+			},
+		});
+		expect(result.reportSource).toBe("rescued");
+		expect(result.reportTail).toBeUndefined();
+		expect(result.text).toContain("rollout plan");
+	});
+
+	it("keeps the label when the continuation answers with less than a sentence", async () => {
+		// "Done." is a reply to the prompt, not the six sections that were never written.
+		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: " Done." };
+		const result = await runChild({
+			...input(),
+			sessionFactory: async () => {
+				spy.messages = cutReport(LONG_CUT);
+				return stubSession(spy);
+			},
+		});
+		expect(result.reportSource).toBe("cut");
+		// The seam is quoted off the text the parent gets, so it carries the reply that failed to finish it.
+		expect(result.reportTail?.endsWith("### 7Done.")).toBe(true);
+	});
+
 	it("labels a cut report and does not chase it when subagent.continueCutReport is off", async () => {
 		const spy: Spy = { disposed: false, aborted: false, steers: [] };
 		const result = await runChild({

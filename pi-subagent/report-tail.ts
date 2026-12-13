@@ -46,6 +46,12 @@ export const CUT_TAIL_CHARS = 160;
  */
 export const CUT_CONTINUE_MIN_CHARS = 256;
 
+/**
+ * How much text a continuation must add before it may clear a report's `cut` label (`child.ts`). A sentence is the
+ * shortest thing that can finish a cut: "Done." is an answer to the prompt, not the missing body.
+ */
+export const RESUME_MIN_CHARS = 80;
+
 /** A line that opens or closes a ``` block (with a language tag, or nothing else on it). */
 const FENCE_LINE = /^\s*`{3,}/;
 

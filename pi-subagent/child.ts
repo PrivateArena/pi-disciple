@@ -25,7 +25,14 @@ import { childSessionDir } from "./transcript/paths.ts";
 import type { ReportPrompt } from "./report-prompt.ts";
 import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
 import { pickEarlier, type Exit } from "./run-exit.ts";
-import { cutTail, CUT_CONTINUE_MIN_CHARS, joinContinuation, type CutEvidence, type CutRule } from "./report-tail.ts";
+import {
+	cutTail,
+	CUT_CONTINUE_MIN_CHARS,
+	joinContinuation,
+	RESUME_MIN_CHARS,
+	type CutEvidence,
+	type CutRule,
+} from "./report-tail.ts";
 import {
 	assistantText,
 	assistantThinking,
@@ -601,11 +608,18 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 				// A continuation finishes the message it continues, so both halves are the report; a rescue after a
 				// run that never reported replaces narration that was never a report. Swapping the halves of a cut
 				// report would throw away everything before the seam the detector just found.
+				const continued = plan.reason === "cut" ? outcome.text : "";
 				report = plan.reason === "cut" ? joinContinuation(report, outcome.text) : outcome.text;
 				shape = reportShapeOf(session).shape;
-				// The seam is quoted off the text the parent actually receives — after a continuation that is both
-				// halves, and the last line of the whole is what says whether it still stops mid-thought.
-				cut = shape === "report" ? cutTail(report) : undefined;
+				// Re-judge where the writing actually ended. After a continuation that is *not* the last line of the
+				// whole: the continuation is glued to the seam inline, so a report that was cut on a heading keeps
+				// that heading as its last line however well the continuation finished it. Measured on the live
+				// model: a child told to stop on `### 5. Next steps` answered the continuation prompt with one long
+				// sentence, and the joined line read as a heading with no body under it — a finished report still
+				// labelled CUT OFF, with a seam quoted out of the middle of a word. Too little continuation to have
+				// finished anything ("Done.") leaves the seam's own verdict standing instead.
+				const added = continued.replace(/\s+/g, "").length;
+				cut = shape !== "report" ? undefined : added >= RESUME_MIN_CHARS ? cutTail(continued) : cutTail(report);
 			}
 			// A cut report keeps its label whatever produced the text: a child that stopped mid-sentence twice has
 			// been asked once, and the parent still has to know the answer has a hole in it.
