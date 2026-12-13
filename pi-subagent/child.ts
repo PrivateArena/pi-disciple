@@ -25,7 +25,7 @@ import { childSessionDir } from "./transcript/paths.ts";
 import type { ReportPrompt } from "./report-prompt.ts";
 import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
 import { pickEarlier, type Exit } from "./run-exit.ts";
-import { cutTail, joinContinuation, type CutEvidence, type CutRule } from "./report-tail.ts";
+import { cutTail, CUT_CONTINUE_MIN_CHARS, joinContinuation, type CutEvidence, type CutRule } from "./report-tail.ts";
 import {
 	assistantText,
 	assistantThinking,
@@ -574,7 +574,9 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			shape,
 			allowed: input.requireFinalReport !== false,
 			cut: cut !== undefined,
-			continueCut: input.continueCutReport !== false,
+			// The turn is spent on a report with substance: a one-line answer that stops on a comma is cheaper to
+			// re-ask for than to continue, and is labelled all the same (`report-tail.ts`).
+			continueCut: input.continueCutReport !== false && report.length >= CUT_CONTINUE_MIN_CHARS,
 		});
 		log.line("report_check", { exit: finalExit, shape, cut: cut?.rule, rescue: plan.rescue, skip: plan.skip, reminders });
 		source = salvageSource(shape);

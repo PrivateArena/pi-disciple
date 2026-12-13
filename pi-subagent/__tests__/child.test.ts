@@ -764,14 +764,23 @@ describe("the report guarantee", () => {
 		expect(Date.now() - started).toBeLessThan(5_000);
 	});
 
+	/** Long enough to be worth a turn to finish (`report-tail.ts::CUT_CONTINUE_MIN_CHARS`). */
+	const LONG_CUT =
+		"## Report: rpi vs the TS bridge\n\n### 1. Hooks\nThe PluginApi vtable names twenty slots, all optional and " +
+		"appended-only, so an older extension still loads against a newer host.\n\n### 6. MCP\nNo MCP in the core: " +
+		"the adapter is an external extension over stdio and Streamable HTTP, and the file-IO bridge is explicitly " +
+		"not MCP. Nothing under `crates/` reads an mcp.json, and no test names a server.\n\n### 7";
+	const cutReport = (text: string) =>
+		[{ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } as never];
+
 	it("finishes a report its provider stopped mid-thought, keeping both halves", async () => {
 		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: ". Hooks\nThe vtable names 20 slots (`lib.rs:1859`)." };
 		const result = await runChild({
 			...input(),
 			sessionFactory: async () => {
-				// `stopReason: "stop"`, an honest one as far as the protocol goes: the server closed the stream after a
-				// heading, and only the bytes know the report had six more sections to go.
-				spy.messages = [{ role: "assistant", content: [{ type: "text", text: "## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7" }], stopReason: "stop" } as never];
+				// `stopReason: "stop"`, an honest one as far as the protocol goes: the server closed the stream after
+				// a heading, and only the bytes know the report had six more sections to go.
+				spy.messages = cutReport(LONG_CUT);
 				return stubSession(spy);
 			},
 		});
@@ -781,7 +790,7 @@ describe("the report guarantee", () => {
 		expect(spy.promptArgs?.[1]).toMatch(/Continue that message from exactly that point/);
 		expect(spy.activeTools?.at(-1)).toEqual([]);
 		// Both halves: the first is the report up to the seam, and dropping it would throw away the work.
-		expect(result.text).toBe("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7. Hooks\nThe vtable names 20 slots (`lib.rs:1859`).");
+		expect(result.text).toBe(LONG_CUT + ". Hooks\nThe vtable names 20 slots (`lib.rs:1859`).");
 		expect(result.reportSource).toBe("rescued");
 		expect(result.reportReason).toBe("cut");
 		expect(result.reportTail).toBeUndefined();
@@ -793,15 +802,31 @@ describe("the report guarantee", () => {
 			...input(),
 			continueCutReport: false,
 			sessionFactory: async () => {
-				spy.messages = [{ role: "assistant", content: [{ type: "text", text: "## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7" }], stopReason: "stop" } as never];
+				spy.messages = cutReport(LONG_CUT);
 				return stubSession(spy);
 			},
 		});
 		expect(spy.promptArgs?.length).toBe(1);
 		expect(result.reportSource).toBe("cut");
 		// The quoted seam is the whole point of the label: it is what the parent hands to the next child.
-		expect(result.reportTail).toBe("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7");
-		expect(result.text).toBe("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7");
+		expect(result.reportTail?.endsWith("### 7")).toBe(true);
+		expect(result.text).toBe(LONG_CUT);
+	});
+
+	it("labels a short cut report without spending a turn on it", async () => {
+		// Measured on the server: continued from a one-line answer that stopped at a seam, a model repeats the line
+		// or closes a structure that was never open. A 40-character report is cheaper to re-ask for than to chase.
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const result = await runChild({
+			...input(),
+			sessionFactory: async () => {
+				spy.messages = cutReport("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7");
+				return stubSession(spy);
+			},
+		});
+		expect(spy.promptArgs?.length).toBe(1);
+		expect(result.reportSource).toBe("cut");
+		expect(result.reportTail?.endsWith("### 7")).toBe(true);
 	});
 
 	it("says so when the continuation stops mid-thought too", async () => {
@@ -809,7 +834,7 @@ describe("the report guarantee", () => {
 		const result = await runChild({
 			...input(),
 			sessionFactory: async () => {
-				spy.messages = [{ role: "assistant", content: [{ type: "text", text: "## Report\n\n### 7" }], stopReason: "stop" } as never];
+				spy.messages = cutReport(LONG_CUT);
 				return stubSession(spy);
 			},
 		});
@@ -817,7 +842,7 @@ describe("the report guarantee", () => {
 		expect(spy.promptArgs?.length).toBe(2);
 		expect(result.reportSource).toBe("cut");
 		expect(result.reportReason).toBe("cut");
-		expect(result.reportTail).toBe("## Report\n\n### 7. Hooks, and the ones worth naming are:");
+		expect(result.reportTail?.endsWith("worth naming are:")).toBe(true);
 	});
 
 	it("tells the child that a call written as text ran nothing, and takes the report anyway", async () => {

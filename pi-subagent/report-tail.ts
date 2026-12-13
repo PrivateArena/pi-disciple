@@ -20,11 +20,11 @@
 
 /** How a tail proves itself unfinished. */
 export type CutRule =
-	/** the last thing written is a markdown heading, which announces text that never came */
+	/** a markdown heading at a level the answer already used, with no text under it */
 	| "heading"
-	/** an inline code span opened and never closed: ``… the guard reads `engine`` */
+	/** an inline code span opened and never closed, or a ``` block the answer never closed */
 	| "fence"
-	/** the text ends on a character that continues a sentence: `,` `:` `;` `(` `[` `{` */
+	/** the text ends on a character that continues a sentence: `,` `:` `(` `[` `{` */
 	| "continuation";
 
 export interface CutEvidence {
@@ -36,20 +36,30 @@ export interface CutEvidence {
 /** What gets quoted in a report header or a continuation prompt. */
 export const CUT_TAIL_CHARS = 160;
 
-/** A code-span opener, but not a line that is nothing but a closing fence (` ``` `), which is real text. */
-const FENCE_ONLY = /^\s*`{3,}\s*$/;
+/**
+ * How long a report must be before it is worth a turn to finish it (`pi-subagent/child.ts`).
+ *
+ * Labelling costs nothing and a short answer can be wrong to chase: measured against the inference server, a model
+ * asked to carry on from a one-line answer that ended on a comma repeats itself, closes a structure that was never
+ * open, or returns the line again. A 40-character report that stops at a comma is cheaper to re-ask for than to
+ * spend a turn on — so the seam is still said out loud, and only a report with substance gets the extra turn.
+ */
+export const CUT_CONTINUE_MIN_CHARS = 256;
 
-/** Characters a sentence does not end on. `-` is deliberately absent: a bullet marker and a minus are not evidence. */
-const CONTINUATION_TAIL = /[,:;([{}]$/;
+/** A line that opens or closes a ``` block (with a language tag, or nothing else on it). */
+const FENCE_LINE = /^\s*`{3,}/;
 
-/** The tail of the answer, with the whitespace a stream might have left on it. */
-function lastLine(text: string): string {
-	const lines = text.split("\n");
-	for (let i = lines.length - 1; i >= 0; i--) {
-		const line = lines[i].trimEnd();
-		if (line.trim()) return line;
-	}
-	return "";
+/**
+ * Characters a sentence does not end on. `-` is deliberately absent: a bullet marker and a minus are not evidence.
+ * Nor is `;`, which today's measurement against the inference server settled: a finished answer can be one
+ * statement (`free(p);`, `SELECT * FROM users;`), and the veto that kept it open wrote a stray code fence on the end.
+ */
+const CONTINUATION_TAIL = /[,:([{]$/;
+
+/** The markdown level of a `### heading` line, 1 to 6, or 0 for a line that is not one. */
+function headingLevel(line: string): number {
+	const match = /^#{1,6}(?=\s)/.exec(line.trim());
+	return match ? match[0].length : 0;
 }
 
 /**
@@ -57,16 +67,39 @@ function lastLine(text: string): string {
  * a claim that the answer is right, only that the text has no way of saying it was cut.
  */
 export function cutTail(text: string): CutEvidence | undefined {
-	const line = lastLine(text);
-	if (!line) return undefined;
+	const lines = text.split("\n");
+	let last = -1;
+	for (let i = lines.length - 1; i >= 0; i--) {
+		if (lines[i].trim()) {
+			last = i;
+			break;
+		}
+	}
+	if (last < 0) return undefined;
+	// What the lines *above* the last one established. A cut is a claim about the document, not about a line: a
+	// heading only promises text when the answer already has siblings at that level, and `#### 18` — which is how
+	// every GSM8K answer ends, and which cost another engine its maths scores (Halogen 0.18.16) — has none.
+	let fence = false;
+	const levels = new Set<number>();
+	for (let i = 0; i < last; i++) {
+		const line = lines[i].trim();
+		if (FENCE_LINE.test(line)) fence = !fence;
+		else {
+			// A line inside a block is the block's text: a `# count users` comment in a Python snippet is not a
+			// heading of level 1, and counting it made any later `# ` heading look like its sibling.
+			const level = fence ? 0 : headingLevel(line);
+			if (level) levels.add(level);
+		}
+	}
+	const line = lines[last].trim();
 	const evidence = (rule: CutRule): CutEvidence => ({ rule, tail: text.trimEnd().slice(-CUT_TAIL_CHARS) });
-	// A heading is a promise: `### 7` says "a section follows". A report that finished never ends on one.
-	if (/^#{1,6}\s/.test(line)) return evidence("heading");
-	// An odd number of backticks on the last line means a code span opened and the stream closed inside it —
-	// the same test the inference server uses for its own sentence-end check (`ends_sentence`).
-	if (!FENCE_ONLY.test(line) && (line.match(/`/g)?.length ?? 0) % 2 === 1) return evidence("fence");
-	// A comma, a colon or an open bracket is not how a sentence ends.
-	return CONTINUATION_TAIL.test(line.trim()) ? evidence("continuation") : undefined;
+	// The last line is counted too: it may close the block, or open one that nothing follows.
+	if ((FENCE_LINE.test(line) ? !fence : fence) || (!FENCE_LINE.test(line) && (line.match(/`/g)?.length ?? 0) % 2 === 1))
+		return evidence("fence");
+	// A comma, a colon or an open bracket is not how a sentence ends (a semicolon can be: see CONTINUATION_TAIL).
+	if (CONTINUATION_TAIL.test(line)) return evidence("continuation");
+	const level = headingLevel(line);
+	return level > 0 && levels.has(level) ? evidence("heading") : undefined;
 }
 
 /**

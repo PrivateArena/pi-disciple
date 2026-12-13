@@ -17,13 +17,45 @@ import { describe, expect, it } from "vitest";
 import { cutTail, CUT_TAIL_CHARS, joinContinuation } from "../report-tail.ts";
 
 describe("cutTail fires on a tail a finished report cannot produce", () => {
-	it("fires on a heading with nothing under it", () => {
-		expect(cutTail('…`docs/rpc.md:101` states the bridge "is not MCP".\n\n### 7')?.rule).toBe("heading");
-		// A heading is a promise whatever follows the hashes, and however much trailing whitespace it kept.
-		expect(cutTail("Findings below.\n## Next steps  ")?.rule).toBe("heading");
+	it("counts a sibling heading whether or not the cut line ended with a newline", () => {
+		// The stream usually writes `\n` before it reaches for the end-of-turn token, so the newline shapes are the
+		// common ones — and the C++ side got them wrong at first (review on PR #71): a heading counted as a line of
+		// the document must not be its own sibling.
+		for (const text of ["### 6. Bridge\nNo MCP.\n\n### 7", "### 6. Bridge\nNo MCP.\n\n### 7\n", "### 6. Bridge\nNo MCP.\n\n### 7\n\n"])
+			expect(cutTail(text)?.rule).toBe("heading");
+	});
+
+	it("does not mistake a comment in a code block for a heading", () => {
+		for (const text of ["```python\n# count users\n```\n\n# Summary", "```python\n# count users\n```\n\n# Summary\n"])
+			expect(cutTail(text)).toBeUndefined();
+		// A real sibling at the same level still counts.
+		expect(cutTail("# A\ntext\n\n# B")?.rule).toBe("heading");
+	});
+
+	it("fires on a heading whose siblings already have bodies", () => {
+		// The real one: sections 1 to 6 written, the stream closed after the seventh heading.
+		// The real shape: the run's report, whose last bytes were the heading of a section it never wrote.
+		expect(cutTail('### 1. Hooks\nThe vtable is complete.\n\n…`docs/rpc.md:101` states the bridge "is not MCP".\n\n### 7')?.rule).toBe("heading");
+		expect(cutTail("### 1. Hooks\nA vtable.\n\n### 2. Next steps  ")?.rule).toBe("heading");
 		// Trailing blank lines do not rescue it: the provider's last bytes were a heading.
-		expect(cutTail("Findings:\n### 8\n\n")?.rule).toBe("heading");
-		expect(cutTail("# 1")?.rule).toBe("heading");
+		expect(cutTail("### 1. A\ntext\n\n### 2\n\n")?.rule).toBe("heading");
+		// A heading is judged by its LEVEL: `## 7` after `### 6.` is still the first level-2 heading of the answer,
+		// and the first of a level may be where an answer legitimately ends (`#### 18` is that shape).
+		expect(cutTail("### 6. MCP\nNo MCP in core.\n\n## 7")?.rule).toBeUndefined();
+	});
+
+	it("fires on a fenced block the answer never closed", () => {
+		expect(cutTail("Here is the query:\n```sql\nSELECT * FROM users")?.rule).toBe("fence");
+		// The opener alone: nothing after it, and no content in the block either.
+		expect(cutTail("The rule is:\n```ts")?.rule).toBe("fence");
+		// Closed, with or without a language tag, and whatever the inline-span count of the last line says.
+		expect(cutTail("```sql\nSELECT 1;\n```")?.rule).toBeUndefined();
+		expect(cutTail("```\nSELECT 1;\n```\n\nThat is the statement.")?.rule).toBeUndefined();
+		// Backticks inside a block are not inline spans: counted as a span, the last line above would flag on its
+		// own odd count. A *closed* block says nothing either way, which is what this asserts.
+		expect(cutTail("```\nthe guard reads `x``\n```")?.rule).toBeUndefined();
+		// An open block is unfinished whatever its last line looks like.
+		expect(cutTail("Whatever else looks finished\n```\ncode")?.rule).toBe("fence");
 	});
 
 	it("fires on a code span left open", () => {
@@ -38,12 +70,12 @@ describe("cutTail fires on a tail a finished report cannot produce", () => {
 		expect(cutTail("The verdict is,")?.rule).toBe("continuation");
 		expect(cutTail("Two things matter:")?.rule).toBe("continuation");
 		expect(cutTail("…see the note (")?.rule).toBe("continuation");
-		expect(cutTail("- the first one;")?.rule).toBe("continuation");
+		expect(cutTail("print(items[")?.rule).toBe("continuation");
 		expect(cutTail("call runChild(ctx, {")?.rule).toBe("continuation");
 	});
 
 	it("quotes the seam it stopped at, bounded", () => {
-		const text = `${"x".repeat(400)}\n\n### 7`;
+		const text = `### 6. MCP\ntext\n\n${"x".repeat(400)}\n\n### 7`;
 		const cut = cutTail(text);
 		expect(cut?.rule).toBe("heading");
 		expect(cut?.tail).toHaveLength(CUT_TAIL_CHARS);
@@ -69,10 +101,22 @@ describe("cutTail stays quiet about a tail that merely looks untidy", () => {
 		"sections 8 to 12 …",
 		// A plain sentence with no punctuation at all: nothing in these bytes says unfinished, so nothing claims it.
 		"So the child never wrote the rest",
+		// A statement is a finished answer. These four were measured on the inference server the day `;` was in the
+		// class: keeping it cost a stray code fence on `SELECT * FROM users;`, a `}` on `free(p);`, and twelve bare
+		// semicolons on `SELECT true;` — a veto that is wrong does not merely add a token, it writes the next one.
+		"SELECT * FROM users;",
+		"free(p);",
+		"console.log(x);",
+		"return 0;",
 		// A fenced block closed properly, which is three backticks on the last line and reads as an open span.
 		"```sh\ngrep -c finish_reason\n```",
 		// A heading in the middle of a report is not the end of one.
 		"### 1. Hooks\nThe vtable is complete.",
+		// The first heading of its level may be the answer itself. `#### 18` is the GSM8K format, and guarding it
+		// is the regression another engine shipped (Halogen 0.18.16: "cost GSM8K-style answers").
+		"Janet's daily income is $60, so it is 3 * $60 = $180\n#### 18",
+		"#### -3,200",
+		"## Report: the one thing that matters\nNothing else was written, and that is the answer.",
 		// A path or an identifier as the last thing said.
 		"report: /tmp/x.report.md",
 		// A colon inside the last line, which is not the last character.
