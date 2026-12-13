@@ -764,6 +764,62 @@ describe("the report guarantee", () => {
 		expect(Date.now() - started).toBeLessThan(5_000);
 	});
 
+	it("finishes a report its provider stopped mid-thought, keeping both halves", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: ". Hooks\nThe vtable names 20 slots (`lib.rs:1859`)." };
+		const result = await runChild({
+			...input(),
+			sessionFactory: async () => {
+				// `stopReason: "stop"`, an honest one as far as the protocol goes: the server closed the stream after a
+				// heading, and only the bytes know the report had six more sections to go.
+				spy.messages = [{ role: "assistant", content: [{ type: "text", text: "## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7" }], stopReason: "stop" } as never];
+				return stubSession(spy);
+			},
+		});
+		expect(spy.promptArgs?.length).toBe(2);
+		// The seam is quoted at the child, because "continue" alone is answered by a summary of the whole report.
+		expect(spy.promptArgs?.[1]).toContain("### 7");
+		expect(spy.promptArgs?.[1]).toMatch(/Continue that message from exactly that point/);
+		expect(spy.activeTools?.at(-1)).toEqual([]);
+		// Both halves: the first is the report up to the seam, and dropping it would throw away the work.
+		expect(result.text).toBe("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7. Hooks\nThe vtable names 20 slots (`lib.rs:1859`).");
+		expect(result.reportSource).toBe("rescued");
+		expect(result.reportReason).toBe("cut");
+		expect(result.reportTail).toBeUndefined();
+	});
+
+	it("labels a cut report and does not chase it when subagent.continueCutReport is off", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const result = await runChild({
+			...input(),
+			continueCutReport: false,
+			sessionFactory: async () => {
+				spy.messages = [{ role: "assistant", content: [{ type: "text", text: "## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7" }], stopReason: "stop" } as never];
+				return stubSession(spy);
+			},
+		});
+		expect(spy.promptArgs?.length).toBe(1);
+		expect(result.reportSource).toBe("cut");
+		// The quoted seam is the whole point of the label: it is what the parent hands to the next child.
+		expect(result.reportTail).toBe("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7");
+		expect(result.text).toBe("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7");
+	});
+
+	it("says so when the continuation stops mid-thought too", async () => {
+		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: ". Hooks, and the ones worth naming are:" };
+		const result = await runChild({
+			...input(),
+			sessionFactory: async () => {
+				spy.messages = [{ role: "assistant", content: [{ type: "text", text: "## Report\n\n### 7" }], stopReason: "stop" } as never];
+				return stubSession(spy);
+			},
+		});
+		// Asked once, never again: a second cut is reported to the parent, not chased for another turn.
+		expect(spy.promptArgs?.length).toBe(2);
+		expect(result.reportSource).toBe("cut");
+		expect(result.reportReason).toBe("cut");
+		expect(result.reportTail).toBe("## Report\n\n### 7. Hooks, and the ones worth naming are:");
+	});
+
 	it("tells the child that a call written as text ran nothing, and takes the report anyway", async () => {
 		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: "REPORT: 4 files written, cargo check not run." };
 		const run = runChild({

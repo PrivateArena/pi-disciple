@@ -402,6 +402,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 					signal: controller.signal,
 					onCeiling,
 					requireFinalReport: limits.requireFinalReport,
+					continueCutReport: limits.continueCutReport,
 					debugLog: limits.debugLog,
 					debugLogDir: limits.debugLogDir,
 					reportPrompt,

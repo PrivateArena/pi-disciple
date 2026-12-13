@@ -212,6 +212,12 @@ function limitsSection(input: ConfigViewInput): string[] {
 				: "no — a run hands back whatever text it happened to stop on, which may be narration",
 		],
 		[
+			"continueCutReport",
+			limits.continueCutReport
+				? "yes — a report whose last line proves its provider stopped mid-thought (`### 7`, an open code span, a comma) gets the tool-less turn — the same single turn and the same grace — to write the rest, appended to what it already wrote"
+				: "no — a cut-off report is labelled `cut` and sent back with the seam quoted, and continuing it is the parent's job",
+		],
+		[
 			"debugLog",
 			limits.debugLog
 				? `yes — one JSONL per child run in ${debugLogDir(limits.debugLogDir)} (thinking, nested calls, steers, ceiling decisions, the final turn), newest ${limits.keepTranscripts} kept`

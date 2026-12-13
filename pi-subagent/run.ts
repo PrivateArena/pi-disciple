@@ -27,11 +27,31 @@ export { clip } from "./labels.ts";
  *
  * Only the two kinds that can mislead a reader are ever said: an ordinary report gets no banner, because a
  * banner on every report is a banner nobody reads. `salvaged` is the dangerous one — a fragment of mid-task
- * narration is what a parent will otherwise take for a completed delegation.
+ * narration is what a parent will otherwise take for a completed delegation. `cut` is the quieter one: the text
+ * *is* a report, and it stops in the middle of a sentence because the child's provider ended the stream and
+ * called it a clean stop, which no stop reason in the protocol would ever say.
  */
-export function reportNote(source: ReportSource | undefined, hasText: boolean, reason?: ReportReason): { header?: string; banner?: string } {
+export function reportNote(
+	source: ReportSource | undefined,
+	hasText: boolean,
+	reason?: ReportReason,
+	tail?: string,
+): { header?: string; banner?: string } {
 	const why = reason === "malformed" ? "on a tool call written as text, which ran nothing" : "without a report";
-	if (source === "rescued") return { header: `report: written in one tool-less turn, because the run ended ${why}` };
+	if (source === "rescued") {
+		// A cut report that came back whole says so, because "the run ended without a report" would be a lie about
+		// a report that was two thirds written before the turn was asked for.
+		if (reason === "cut") return { header: "report: completed in one tool-less turn — its provider had stopped the first half mid-thought" };
+		return { header: `report: written in one tool-less turn, because the run ended ${why}` };
+	}
+	if (source === "cut") {
+		const seam = tail ? `It stopped here: "${tail.replace(/\s+/g, " ").trim()}"` : "Its last line proves the text did not finish";
+		const asked = reason === "cut" ? "A continuation turn on the same session was already spent, so the seam may still be in the text." : "";
+		return {
+			header: `report: CUT OFF — the provider ended the message mid-thought. ${seam}`,
+			banner: `⚠ REPORT CUT OFF. ${seam} — this is the child's server ending the stream, not the child giving up, and the bytes after the seam were never written. Do not read this as the whole answer. To finish it, delegate again with the report path above and that seam quoted (a report file says the same in its own header), and ask for what follows. ${asked}`.trim(),
+		};
+	}
 	if (source !== "salvaged") return {};
 	return {
 		header: "report: NONE — the text below is a fragment, not an answer",
@@ -92,10 +112,10 @@ export function composeResult(
 	const cut = reportHead(report, maxResultBytes);
 	const body = cut.head.trimEnd();
 	const answer = body || "(the subagent returned no text)";
-	const note = reportNote(result.reportSource, body !== "", result.reportReason);
+	const note = reportNote(result.reportSource, body !== "", result.reportReason, result.reportTail);
 	const sessionFile = result.childSessionFile ?? extra.childSessionFile;
 	const childSessionId = result.childSessionId ?? extra.childSessionId;
-	const spill = writeReport(sessionFile, report, { role, exit: result.exit, source: result.reportSource, task: extra.task, atMs: Date.now() });
+	const spill = writeReport(sessionFile, report, { role, exit: result.exit, source: result.reportSource, task: extra.task, tail: result.reportTail, atMs: Date.now() });
 	const spillFile = spill.file;
 	const status = result.exit === "done" ? "DONE" : `INCOMPLETE (${result.exit})`;
 	// A run a human ended is the one result whose explanation outranks its own header: the sentence comes from
@@ -131,6 +151,7 @@ export function composeResult(
 			ceiling: result.ceiling,
 			reportSource: result.reportSource,
 			...(result.reportReason ? { reportReason: result.reportReason } : {}),
+			...(result.reportTail ? { reportTail: result.reportTail } : {}),
 			reminders: result.reminders,
 			...(result.turnLogFile ? { turnLogFile: result.turnLogFile } : {}),
 			// The trail a running card was showing, kept so a card reloaded after the run still says what the child

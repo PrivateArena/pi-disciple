@@ -24,6 +24,8 @@ export interface ReportProvenance {
 	source?: ReportSource;
 	/** What the child was asked to do, on one line — without it, a handed-off report has no question attached. */
 	task?: string;
+	/** Where a `cut` report stopped (`report-tail.ts`): the seam the reader has to continue from. */
+	tail?: string;
 	/** When the run was answered. Absent means now, which is the run's end for every caller here. */
 	atMs?: number;
 }
@@ -35,7 +37,14 @@ const TASK_CHARS = 200;
  * Said in the file, in the reader's own language. `run.ts` warns the *parent* in front of a fragment, but a
  * second child handed this path reads the file and nothing else — so the warning travels with the text.
  */
-const SALVAGED_WARNING = "the body below is the last message the child managed to send, not a report — work it described, not work it finished";
+const SALVAGED_WARNING = "the body below is the last message the child managed to send, not a report — work it described, not work it finished (do not read it as an answer)";
+
+/**
+ * Said in the file for a report that *is* an answer and stops in the middle of one. A reader that cannot see the
+ * difference between "the child finished" and "the child's server closed the stream" will build on a half report,
+ * and the `cut:` seam under it is the one line that says where the rest belongs.
+ */
+const CUT_WARNING = "the child's provider ended this message in the middle of the report: everything after the `cut:` seam below was never written — continue from it, do not treat the text as complete";
 
 /** One line, no quotes that would close the value early, no length a header should not carry. */
 function oneLine(text: string): string {
@@ -60,6 +69,8 @@ function reportHeader(provenance: ReportProvenance, bodyBytes: number): string {
 		`exit: ${provenance.exit}`,
 		provenance.source ? `report: ${provenance.source}` : "",
 		provenance.source === "salvaged" ? `warning: "${SALVAGED_WARNING}"` : "",
+		provenance.source === "cut" ? `warning: "${CUT_WARNING}"` : "",
+		provenance.source === "cut" && provenance.tail ? `cut: "${oneLine(provenance.tail)}"` : "",
 		`at: ${at}`,
 		provenance.task?.trim() ? `task: "${oneLine(provenance.task)}"` : "",
 		`bytes: ${bodyBytes}`,

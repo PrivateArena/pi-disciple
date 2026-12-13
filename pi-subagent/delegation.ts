@@ -19,9 +19,10 @@ export const DELEGATION_SECTION = "delegation";
 /**
  * Rough ceiling for the section, asserted in tests: it is sent on every run that delegates. It was 260 up to the
  * hand-off line, which is the section's cheapest sentence — twenty-odd words per run against a report re-typed
- * into a `task` at parent output prices, every hop.
+ * into a `task` at parent output prices, every hop. The `cut` line joined it at 301 for the same arithmetic: one
+ * delegation's whole report is on the other side of a parent that cannot tell an answer from half of one.
  */
-export const DELEGATION_WORD_BUDGET = 280;
+export const DELEGATION_WORD_BUDGET = 310;
 
 export interface DelegationPromptInput {
 	/** The role an unnamed call gets, from config, so the section never contradicts the tool. */
@@ -70,6 +71,9 @@ export function buildDelegationSection({ defaultRole, roles = ROLES, parallel }:
 		// child's words into the next child's task, which is parent output tokens per hop and a second, worse copy of
 		// a report the session already holds.
 		"- a previous child's report is a path, not a paragraph: hand over its result's `report:` line, never re-typed text;",
+		// A child's provider can end its stream mid-sentence and call it a clean stop, and the harness says so with a
+		// `cut` label and a quoted seam. Without this line the parent's only move is to read half a report and hope.
+		"- a `cut` report stopped mid-thought, not mid-task: hand its path and its quoted seam to a child and ask for the rest;",
 		concurrencyLine,
 		"- roles:",
 		...roleLines(defaultRole, roles).map((line) => `  ${line}`),

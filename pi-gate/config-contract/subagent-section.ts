@@ -314,6 +314,16 @@ export interface SubagentLimits {
 	 */
 	requireFinalReport: boolean;
 	/**
+	 * Finish a report the provider stopped mid-thought (`subagent.continueCutReport`).
+	 *
+	 * A server can close a stream in the middle of a sentence and call it a clean stop: the message is the report,
+	 * `stopReason` is honest, and nothing in the protocol says the answer has a hole in it. `report-tail.ts` reads
+	 * the hole off the last line instead. With this on, that child gets one tool-less turn to write the rest, which
+	 * is appended to what it already wrote; with it off the run says so and stops, leaving the parent to continue it
+	 * somewhere else. Either way a report that still ends mid-thought is labelled `cut`, never `final`.
+	 */
+	continueCutReport: boolean;
+	/**
 	 * Write one JSONL per child run to `subagent.debugLogDir` (default `<tmp>/pi-subagent`): the child's thinking,
 	 * every nested call, every steer, the ceiling's decisions and the final report turn — the harness's side of a
 	 * run, which the child's own transcript does not record. Off, nothing is written anywhere (`subagent.debugLog`).
@@ -385,6 +395,7 @@ export const DEFAULT_SUBAGENT_LIMITS: SubagentLimits = {
 	keepTranscripts: 20,
 	askToExtend: true,
 	requireFinalReport: true,
+	continueCutReport: true,
 	debugLog: true,
 	parallel: false,
 	maxConcurrent: 3,
@@ -554,6 +565,8 @@ export function parseSubagentConfig(raw: unknown, where = "config"): ParsedSubag
 	if (askToExtend !== undefined) limits.askToExtend = askToExtend;
 	const requireFinalReport = readBoolean(raw, "requireFinalReport", `${where}: subagent.requireFinalReport`, errors);
 	if (requireFinalReport !== undefined) limits.requireFinalReport = requireFinalReport;
+	const continueCutReport = readBoolean(raw, "continueCutReport", `${where}: subagent.continueCutReport`, errors);
+	if (continueCutReport !== undefined) limits.continueCutReport = continueCutReport;
 	const debugLog = readBoolean(raw, "debugLog", `${where}: subagent.debugLog`, errors);
 	if (debugLog !== undefined) limits.debugLog = debugLog;
 	if (raw.debugLogDir !== undefined) {

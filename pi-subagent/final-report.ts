@@ -16,6 +16,11 @@
  *
  * What it cannot guarantee is that the report is *complete*: a child cut off at turn 103 knows less than one
  * that finished. That is what `ReportSource` says, and what `composeResult` puts in front of the text.
+ *
+ * A third loss is invisible to the run itself: a provider that ends the stream mid-sentence and calls it `stop`
+ * (`report-tail.ts`). There the message *is* the report and the stop reason is honest, so nothing in the
+ * protocol says anything — the bytes do. That case gets a continuation turn appended to the text, not a
+ * replacement, and a label either way.
  */
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
@@ -28,17 +33,19 @@ export type ReportSource =
 	| "final"
 	/** Written in the tool-less final turn after the run could not produce one. */
 	| "rescued"
+	/** A report whose last line proves the provider stopped it mid-thought (`report-tail.ts`), continued or not. */
+	| "cut"
 	/** Not a report: the fragment the run ended on, or nothing at all. Said so, never presented as a report. */
 	| "salvaged";
 
 /** Why a final turn is being asked for, which is what the prompt has to explain. */
-export type ReportReason = "ceiling" | "malformed";
+export type ReportReason = "ceiling" | "malformed" | "cut";
 
 export interface ReportPlan {
 	rescue: boolean;
 	reason?: ReportReason;
 	/** Why no turn was asked for, for the log: the run is fine, or the human said so. */
-	skip?: "reported" | "aborted" | "error" | "disabled";
+	skip?: "reported" | "aborted" | "error" | "disabled" | "cut-not-continued";
 }
 
 /** How long the final turn may take. A report is short by construction; the wall is for the slow provider. */
@@ -53,9 +60,28 @@ export const FINAL_REPORT_CEILING_PROMPT = `Your budget for this run is spent an
 /** The child's last message wrote a call as text, so nothing ran and the run stopped there. */
 export const FINAL_REPORT_MALFORMED_PROMPT = `Your tools are now switched off, and the last message you sent wrote a tool call as text, which executed nothing. Do not write another call. ${REPORT_TAIL}`;
 
-/** The words for one reason. */
-export function finalReportPrompt(reason: ReportReason): string {
-	return reason === "malformed" ? FINAL_REPORT_MALFORMED_PROMPT : FINAL_REPORT_CEILING_PROMPT;
+/**
+ * The child's report was stopped in the middle by its own provider. The prompt quotes the end of what it did
+ * write, because "continue" with no anchor is answered by a summary of the whole report — and the half that was
+ * already written stays on the page, so a restated half is a report with the middle missing.
+ */
+export function finalReportCutPrompt(tail: string): string {
+	return `Your previous message was cut off by the server in the middle of the report. It stopped here:
+
+"""
+${tail}
+"""
+
+Continue that message from exactly that point, in the same style and numbering: write the rest of the report and
+nothing else. Do not repeat, restate or summarise what comes before the quote, and do not write an introduction,
+a heading already used, or a closing that repeats the sections above. Your tools are switched off.`;
+}
+
+/** The words for one reason. `cut` needs the quoted tail, so it is asked for separately. */
+export function finalReportPrompt(reason: ReportReason, tail?: string): string {
+	if (reason === "malformed") return FINAL_REPORT_MALFORMED_PROMPT;
+	if (reason === "cut") return finalReportCutPrompt(tail ?? "");
+	return FINAL_REPORT_CEILING_PROMPT;
 }
 
 /**
@@ -87,12 +113,25 @@ export function classifyReport(input: { text: string; stopReason?: string; hasTo
 }
 
 /** Is the run over in a way that owes the caller a report it did not write? */
-export function planFinalReport(input: { exit: Exit; shape: ReportShape; allowed: boolean }): ReportPlan {
+export function planFinalReport(input: {
+	exit: Exit;
+	shape: ReportShape;
+	allowed: boolean;
+	/** The report's last line says the provider stopped mid-thought (`report-tail.ts`). */
+	cut?: boolean;
+	/** `subagent.continueCutReport`: whether a cut report is owed a continuation turn. Default behaviour is yes. */
+	continueCut?: boolean;
+}): ReportPlan {
 	if (!input.allowed) return { rescue: false, skip: "disabled" };
 	// A run a human stopped is an answer, not a question; a run that died on the provider cannot answer either.
 	if (input.exit === "aborted") return { rescue: false, skip: "aborted" };
 	if (input.exit === "error") return { rescue: false, skip: "error" };
-	if (input.shape === "report") return { rescue: false, skip: "reported" };
+	if (input.shape === "report") {
+		// A report the provider stopped early is worth one more turn, and the only thing it costs is one turn. A
+		// detector that is wrong spends a turn; a miss leaves a parent reading `### 7` as the end of the answer.
+		if (input.cut && input.continueCut !== false) return { rescue: true, reason: "cut" };
+		return { rescue: false, skip: input.cut ? "cut-not-continued" : "reported" };
+	}
 	return { rescue: true, reason: input.shape === "markup" ? "malformed" : "ceiling" };
 }
 

@@ -232,8 +232,13 @@ export interface SubagentDetails extends SubagentCardFields {
 	 * Absent on a run that is still going. See `pi-subagent/final-report.ts`.
 	 */
 	reportSource?: ReportSource;
-	/** Why a tool-less final turn was asked for, when one was: `ceiling`, or `malformed` (a call written as text). */
+	/** Why a tool-less final turn was asked for, when one was: `ceiling`, `malformed` (a call written as text), `cut`. */
 	reportReason?: ReportReason;
+	/**
+	 * Where a `cut` report actually stopped (`report-tail.ts`), so a card can show the seam a reader has to continue
+	 * from. Absent on every report whose last line is consistent with finishing.
+	 */
+	reportTail?: string;
 	/** Times the child was told that a tool call written as text runs nothing (see `call-text.ts`). */
 	reminders?: number;
 	/**

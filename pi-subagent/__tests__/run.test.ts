@@ -249,6 +249,40 @@ describe("result mapping", () => {
 		}
 	});
 
+	it("labels a report its provider cut off, and says what to do about it", () => {
+		const dir = tempDir("pi-sub-cut-");
+		try {
+			const run = child({
+				text: "## Report\n\n### 6. MCP\nNo MCP in core. The adapter is external.\n\n### 7",
+				exit: "callLimit",
+				reportSource: "cut",
+				reportTail: "No MCP in core. The adapter is external.\n\n### 7",
+			});
+			const result = composeResult(run, "explore", 20_000, 1000, { childSessionFile: join(dir, "c.jsonl") });
+			const text = (result.content[0] as { text: string }).text;
+			// Named, quoted, and actionable: the seam is what the next child has to be handed.
+			expect(text).toMatch(/report: CUT OFF — the provider ended the message mid-thought/);
+			expect(text).toMatch(/It stopped here: "No MCP in core\. The adapter is external\. ### 7"/);
+			expect(text).toMatch(/⚠ REPORT CUT OFF/);
+			expect(text).toMatch(/not the child giving up/);
+			expect(text).toMatch(/delegate again with the report path above and that seam quoted/);
+			// It is still a report — the warning is not the `salvaged` one, and the exit is not relabelled.
+			expect(text).not.toMatch(/NO FINAL REPORT/);
+			expect(text).toMatch(/INCOMPLETE \(callLimit\)/);
+			expect(result.details.report).toMatch(/REPORT CUT OFF/);
+			expect(result.details.reportTail).toBe("No MCP in core. The adapter is external.\n\n### 7");
+			// And a child handed the file, not the parent, reads the same fact off its own header.
+			const file = readFileSync(result.details.reportFile!, "utf8");
+			expect(file).toContain("report: cut");
+			expect(file).toContain('warning: "the child\'s provider ended this message in the middle of the report');
+			expect(file).toContain('cut: "No MCP in core. The adapter is external. ### 7"');
+			// The body is still the child's words, untouched: the label is at the door, not inside the text.
+			expect(file.endsWith("### 7\n")).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps its front matter something a machine can parse, even on the path that has to warn", () => {
 		const dir = tempDir("pi-sub-frontmatter-");
 		try {
@@ -256,6 +290,7 @@ describe("result mapping", () => {
 				child({ text: "A report." }),
 				child({ text: "Now I will write the tests.", exit: "timeout", reportSource: "salvaged" }),
 				child({ text: "Rescued.", reportSource: "rescued", reportReason: "malformed" }),
+				child({ text: "### 7", reportSource: "cut", reportReason: "cut", reportTail: "and the third one," }),
 			];
 			for (const [index, run] of runs.entries()) {
 				const file = composeResult(run, "review", 8_000, 1000, { childSessionFile: join(dir, `m${index}.jsonl`), task: `"quoted" task: with a colon` });

@@ -25,6 +25,7 @@ import { childSessionDir } from "./transcript/paths.ts";
 import type { ReportPrompt } from "./report-prompt.ts";
 import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
 import { pickEarlier, type Exit } from "./run-exit.ts";
+import { cutTail, joinContinuation, type CutEvidence, type CutRule } from "./report-tail.ts";
 import {
 	assistantText,
 	assistantThinking,
@@ -137,6 +138,11 @@ export interface ChildResult {
 	reportSource: ReportSource;
 	/** Why that final turn was asked for, when it was: `ceiling` ran out of budget, `malformed` wrote a call. */
 	reportReason?: ReportReason;
+	/**
+	 * Where a report whose last line proves it was cut off actually stopped (`report-tail.ts`), quoted so the
+	 * parent can say "continue from here" instead of guessing at the seam.
+	 */
+	reportTail?: string;
 	/** Times the child was told that a tool call written as text runs nothing. */
 	reminders: number;
 	/** Where this run's harness log went, when `subagent.debugLog` is on. */
@@ -183,6 +189,11 @@ export interface ChildRunInput {
 	 * (`subagent.requireFinalReport`). Absent means yes: the guarantee is the point of the run.
 	 */
 	requireFinalReport?: boolean;
+	/**
+	 * Ask a child whose report its own provider stopped mid-thought for the rest of it, in the same tool-less
+	 * turn shape (`subagent.continueCutReport`). Absent means yes.
+	 */
+	continueCutReport?: boolean;
 	/** How long that final turn may take; a test seam. */
 	finalReportGraceMs?: number;
 	/** One JSONL line per harness event, in `debugLogDir` (`subagent.debugLog`). */
@@ -548,14 +559,24 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 	let report = "";
 	let source: ReportSource = "salvaged";
 	let reportReason: ReportReason | undefined;
+	let reportTail: string | undefined;
+	/** Which tail rule fired, for the log: `heading` `fence` `continuation`. */
+	let cutRule: CutRule | undefined;
 	try {
 		const fresh = reportShapeOf(session);
 		// The freshest words, even when the message that carries them said nothing at all: an older sentence is
 		// what the parent gets to read, but it is labelled a fragment, which is what it is.
 		report = fresh.text || lastAssistantText(session.messages);
 		let shape = fresh.shape;
-		const plan = planFinalReport({ exit: finalExit, shape, allowed: input.requireFinalReport !== false });
-		log.line("report_check", { exit: finalExit, shape, rescue: plan.rescue, skip: plan.skip, reminders });
+		let cut = fresh.cut;
+		const plan = planFinalReport({
+			exit: finalExit,
+			shape,
+			allowed: input.requireFinalReport !== false,
+			cut: cut !== undefined,
+			continueCut: input.continueCutReport !== false,
+		});
+		log.line("report_check", { exit: finalExit, shape, cut: cut?.rule, rescue: plan.rescue, skip: plan.skip, reminders });
 		source = salvageSource(shape);
 		if (plan.rescue && plan.reason) {
 			reportReason = plan.reason;
@@ -563,9 +584,9 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			// The card is told before the turn starts, which is the whole point: "final report" while it is being
 			// written, not after it is over.
 			refreshPhase();
-			log.line("final_report_start", { reason: plan.reason });
+			log.line("final_report_start", { reason: plan.reason, ...(cut ? { tail: cut.rule } : {}) });
 			const outcome = await requestFinalReport(session, {
-				prompt: finalReportPrompt(plan.reason),
+				prompt: finalReportPrompt(plan.reason, cut?.tail),
 				graceMs: input.finalReportGraceMs,
 				signal: input.signal,
 			});
@@ -575,10 +596,24 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			// A stop that arrived during the rescue is the run's ending, whatever the clock said before it.
 			if (outcome.status === "aborted") finalExit = pickEarlier(finalExit, "aborted");
 			if (outcome.text.trim()) {
-				report = outcome.text;
+				// A continuation finishes the message it continues, so both halves are the report; a rescue after a
+				// run that never reported replaces narration that was never a report. Swapping the halves of a cut
+				// report would throw away everything before the seam the detector just found.
+				report = plan.reason === "cut" ? joinContinuation(report, outcome.text) : outcome.text;
 				shape = reportShapeOf(session).shape;
+				// The seam is quoted off the text the parent actually receives — after a continuation that is both
+				// halves, and the last line of the whole is what says whether it still stops mid-thought.
+				cut = shape === "report" ? cutTail(report) : undefined;
 			}
-			source = shape === "report" ? "rescued" : "salvaged";
+			// A cut report keeps its label whatever produced the text: a child that stopped mid-sentence twice has
+			// been asked once, and the parent still has to know the answer has a hole in it.
+			source = shape === "report" ? cut ? "cut" : "rescued" : "salvaged";
+		} else if (shape === "report" && cut) {
+			source = "cut";
+		}
+		if (shape === "report") {
+			reportTail = cut?.tail;
+			cutRule = cut?.rule;
 		}
 	} finally {
 		unsubscribe();
@@ -601,6 +636,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		reminders,
 		reportSource: source,
 		reportChars: report.length,
+		...(cutRule ? { reportCut: cutRule } : {}),
 		elapsedMs: Date.now() - startedAt,
 		error: errorText,
 	});
@@ -622,6 +658,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		error: errorText ?? (finalExit === "error" ? providerError : undefined),
 		reportSource: source,
 		...(reportReason ? { reportReason } : {}),
+		...(reportTail ? { reportTail } : {}),
 		reminders,
 		...(log.file ? { turnLogFile: log.file } : {}),
 		...(ceiling ? { ceiling } : {}),
@@ -634,11 +671,14 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
  * The shape of the run's freshest words — text, stop reason and tool calls all read off *one* message, because
  * certifying an older sentence with a newer message's metadata is how a fragment gets called a report.
  */
-function reportShapeOf(session: AgentSession): { text: string; shape: ReportShape } {
+function reportShapeOf(session: AgentSession): { text: string; shape: ReportShape; cut?: CutEvidence } {
 	const last = lastAssistantMessage(session.messages);
 	const text = last ? assistantText(last) : "";
 	const stopReason = (last as { stopReason?: string } | undefined)?.stopReason;
-	return { text, shape: classifyReport({ text, stopReason, hasToolCall: last ? hasToolCall(last) : false }) };
+	const shape = classifyReport({ text, stopReason, hasToolCall: last ? hasToolCall(last) : false });
+	// The tail is only evidence on a message the protocol says finished: every unfinished stop reason is already
+	// `partial`, and a heading at the end of an aborted turn says nothing about what the model meant to write.
+	return { text, shape, ...(shape === "report" ? { cut: cutTail(text) } : {}) };
 }
 
 /** Did this message make a real tool call? */

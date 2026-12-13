@@ -54,6 +54,7 @@ export const DEFAULT_LIMITS: SubagentLimits = {
 	keepTranscripts: 20,
 	askToExtend: true,
 	requireFinalReport: true,
+	continueCutReport: true,
 	debugLog: true,
 	parallel: false,
 	maxConcurrent: 3,
@@ -231,6 +232,11 @@ export function loadSubagentLimits(cwd: string, trusted: boolean, agentDir: stri
 		if (requireFinalReport !== undefined) {
 			loaded.limits = { ...loaded.limits, requireFinalReport };
 			loaded.origins.requireFinalReport = file;
+		}
+		const continueCutReport = readBoolean(section, "continueCutReport", `${file}: subagent.continueCutReport`, loaded.errors);
+		if (continueCutReport !== undefined) {
+			loaded.limits = { ...loaded.limits, continueCutReport };
+			loaded.origins.continueCutReport = file;
 		}
 		const debugLog = readBoolean(section, "debugLog", `${file}: subagent.debugLog`, loaded.errors);
 		if (debugLog !== undefined) {

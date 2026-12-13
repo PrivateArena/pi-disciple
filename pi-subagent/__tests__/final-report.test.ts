@@ -83,6 +83,44 @@ describe("planFinalReport", () => {
 	});
 });
 
+describe("a report its own provider cut off", () => {
+	const cut = (over: Partial<Parameters<typeof planFinalReport>[0]> = {}) =>
+		planFinalReport({ exit: "callLimit", shape: "report", allowed: true, cut: true, ...over });
+
+	it("spends the one turn on the rest of the report", () => {
+		// The protocol said `stop` and said it honestly; the last line says the answer has a hole in it. A false
+		// positive costs one turn, a miss leaves the parent reading `### 7` as the end of the analysis.
+		expect(cut()).toEqual({ rescue: true, reason: "cut" });
+		// Every exit, because a run that ran out of calls and a run that ran out of minutes can both be cut by the
+		// server on the way out.
+		expect(cut({ exit: "done" })).toEqual({ rescue: true, reason: "cut" });
+		expect(cut({ exit: "maxTurns" })).toEqual({ rescue: true, reason: "cut" });
+	});
+
+	it("labels instead of asking when subagent.continueCutReport is off", () => {
+		expect(cut({ continueCut: false })).toEqual({ rescue: false, skip: "cut-not-continued" });
+	});
+
+	it("still stands down for a human's stop, a dead provider, and the report switch off", () => {
+		expect(cut({ exit: "aborted" })).toEqual({ rescue: false, skip: "aborted" });
+		expect(cut({ exit: "error" })).toEqual({ rescue: false, skip: "error" });
+		expect(cut({ allowed: false })).toEqual({ rescue: false, skip: "disabled" });
+		// No seam, nothing to ask.
+		expect(planFinalReport({ exit: "done", shape: "report", allowed: true, cut: false })).toEqual({ rescue: false, skip: "reported" });
+	});
+
+	it("asks for the rest, anchored on the seam, and forbids a second copy of what is written", () => {
+		const prompt = finalReportPrompt("cut", "### 7");
+		expect(prompt).toContain("### 7");
+		expect(prompt).toMatch(/cut off by the server/);
+		expect(prompt).toMatch(/Continue that message from exactly that point/);
+		expect(prompt).toMatch(/Do not repeat, restate or summarise/);
+		expect(prompt).toMatch(/tools are switched off/);
+		// An absent seam still produces a usable prompt (the caller may not have a tail to quote).
+		expect(finalReportPrompt("cut")).toContain("\"\"\"\n\n\"\"\"");
+	});
+});
+
 interface Harness {
 	session: AgentSession;
 	prompts: string[];
