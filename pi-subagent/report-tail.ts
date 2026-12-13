@@ -98,6 +98,9 @@ export function cutTail(text: string): CutEvidence | undefined {
 		return evidence("fence");
 	// A comma, a colon or an open bracket is not how a sentence ends (a semicolon can be: see CONTINUATION_TAIL).
 	if (CONTINUATION_TAIL.test(line)) return evidence("continuation");
+	// A run of hashes with nothing after it is a heading the stream stopped writing, and no report ends on hashes
+	// alone: unlike a whole heading line, this says nothing about what came before.
+	if (/^#{1,6}$/.test(line)) return evidence("heading");
 	const level = headingLevel(line);
 	return level > 0 && levels.has(level) ? evidence("heading") : undefined;
 }

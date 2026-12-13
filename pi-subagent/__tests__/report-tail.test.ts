@@ -25,6 +25,16 @@ describe("cutTail fires on a tail a finished report cannot produce", () => {
 			expect(cutTail(text)?.rule).toBe("heading");
 	});
 
+	it("fires on a heading cut in the middle of its hashes", () => {
+		// A token-level cut: "### 13. Open Risks" with the stream stopped after the marker. No report ends on
+		// hashes alone, so this needs no sibling - and the sibling test could not see it: `###` is not a heading.
+		expect(cutTail("Section 12 is written and complete.\n\n###")?.rule).toBe("heading");
+		expect(cutTail("Section 12 is written and complete.\n\n#\n")?.rule).toBe("heading");
+		// Seven hashes is a paragraph in CommonMark, and `#tag` is a word.
+		expect(cutTail("The answer is covered.\n####### x")).toBeUndefined();
+		expect(cutTail("The flag is #text-end-guard")).toBeUndefined();
+	});
+
 	it("does not mistake a comment in a code block for a heading", () => {
 		for (const text of ["```python\n# count users\n```\n\n# Summary", "```python\n# count users\n```\n\n# Summary\n"])
 			expect(cutTail(text)).toBeUndefined();
