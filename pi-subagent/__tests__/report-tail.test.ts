@@ -8,56 +8,28 @@
  * finished ones do exactly that. The accepted miss is a last line that is a well-formed sentence and was still
  * meant to continue — nothing in the bytes says so.
  *
- * The two firings at the top are the real ones, from the run this module was written for: a child's report that
- * ended after `### 7` with six sections unwritten, and the main agent's own turn ending inside an open code span.
- * Both arrived with `stopReason: "stop"`, which is why this is read off the text and not off the protocol.
+ * Two shapes fire: a ``` block or an inline span the stream left open, and a run of hashes with nothing after it.
+ * Both came from real turns — the main agent's own message ending `The model kept dropping the final `` `, and a
+ * child's report whose last bytes were the opener of a block it never filled. Everything the module used to flag on
+ * top of those (a comma, a colon, a bracket, a heading with a title and written siblings) is quiet here now, on
+ * purpose: that class is the inference engine's veto, which costs a token in the same stream instead of a turn, and
+ * which an operator may have switched off. See the "bets" block below and the header of `report-tail.ts`.
  */
 
 import { describe, expect, it } from "vitest";
-import {
-	CUT_CONTINUE_MIN_CHARS,
-	cutTail,
-	CUT_TAIL_CHARS,
-	joinContinuation,
-	owesContinuation,
-} from "../report-tail.ts";
+import { cutTail, CUT_TAIL_CHARS, joinContinuation } from "../report-tail.ts";
 
 describe("cutTail fires on a tail a finished report cannot produce", () => {
-	it("counts a sibling heading whether or not the cut line ended with a newline", () => {
-		// The stream usually writes `\n` before it reaches for the end-of-turn token, so the newline shapes are the
-		// common ones — and the C++ side got them wrong at first (review on PR #71): a heading counted as a line of
-		// the document must not be its own sibling.
-		for (const text of ["### 6. Bridge\nNo MCP.\n\n### 7", "### 6. Bridge\nNo MCP.\n\n### 7\n", "### 6. Bridge\nNo MCP.\n\n### 7\n\n"])
-			expect(cutTail(text)?.rule).toBe("heading");
-	});
-
 	it("fires on a heading cut in the middle of its hashes", () => {
 		// A token-level cut: "### 13. Open Risks" with the stream stopped after the marker. No report ends on
-		// hashes alone, so this needs no sibling - and the sibling test could not see it: `###` is not a heading.
+		// hashes alone, so this needs no sibling and no length — and the sibling test could not see it: `###` is
+		// not a heading line, so only a rule about the shape itself catches it.
 		expect(cutTail("Section 12 is written and complete.\n\n###")?.rule).toBe("heading");
 		expect(cutTail("Section 12 is written and complete.\n\n#\n")?.rule).toBe("heading");
+		expect(cutTail("Everything above it is written.\n\n####")).toMatchObject({ rule: "heading" });
 		// Seven hashes is a paragraph in CommonMark, and `#tag` is a word.
 		expect(cutTail("The answer is covered.\n####### x")).toBeUndefined();
 		expect(cutTail("The flag is #text-end-guard")).toBeUndefined();
-	});
-
-	it("does not mistake a comment in a code block for a heading", () => {
-		for (const text of ["```python\n# count users\n```\n\n# Summary", "```python\n# count users\n```\n\n# Summary\n"])
-			expect(cutTail(text)).toBeUndefined();
-		// A real sibling at the same level still counts.
-		expect(cutTail("# A\ntext\n\n# B")?.rule).toBe("heading");
-	});
-
-	it("fires on a heading whose siblings already have bodies", () => {
-		// The real one: sections 1 to 6 written, the stream closed after the seventh heading.
-		// The real shape: the run's report, whose last bytes were the heading of a section it never wrote.
-		expect(cutTail('### 1. Hooks\nThe vtable is complete.\n\n…`docs/rpc.md:101` states the bridge "is not MCP".\n\n### 7')?.rule).toBe("heading");
-		expect(cutTail("### 1. Hooks\nA vtable.\n\n### 2. Next steps  ")?.rule).toBe("heading");
-		// Trailing blank lines do not rescue it: the provider's last bytes were a heading.
-		expect(cutTail("### 1. A\ntext\n\n### 2\n\n")?.rule).toBe("heading");
-		// A heading is judged by its LEVEL: `## 7` after `### 6.` is still the first level-2 heading of the answer,
-		// and the first of a level may be where an answer legitimately ends (`#### 18` is that shape).
-		expect(cutTail("### 6. MCP\nNo MCP in core.\n\n## 7")?.rule).toBeUndefined();
 	});
 
 	it("fires on a fenced block the answer never closed", () => {
@@ -82,21 +54,68 @@ describe("cutTail fires on a tail a finished report cannot produce", () => {
 		expect(cutTail("`a` and `b` and `c")?.rule).toBe("fence");
 	});
 
-	it("fires on a character that continues a sentence", () => {
-		expect(cutTail("The verdict is,")?.rule).toBe("continuation");
-		expect(cutTail("Two things matter:")?.rule).toBe("continuation");
-		expect(cutTail("…see the note (")?.rule).toBe("continuation");
-		expect(cutTail("print(items[")?.rule).toBe("continuation");
-		expect(cutTail("call runChild(ctx, {")?.rule).toBe("continuation");
+	it("counts a span the way CommonMark does, not by parity", () => {
+		// Six backticks, an even count, one span open. This is the shape that walked past the engine's guard while
+		// it was counting, and the reason the rule is a matcher (fastasfuck serve/output_parser.cpp).
+		expect(cutTail("`ends_where`, `text_end_guard`, and in ``")?.rule).toBe("fence");
+		// A run that closes the run of its own length, and nothing more.
+		expect(cutTail("Use ``inline code`` and `a span` here")).toBeUndefined();
+		// Two ticks on a line of their own: an opener, not a closed pair.
+		expect(cutTail("the delimiter it dropped:\n``")?.rule).toBe("fence");
+	});
+
+	it("says nothing about empty or whitespace text", () => {
+		expect(cutTail("")).toBeUndefined();
+		expect(cutTail("   \n  \n")).toBeUndefined();
 	});
 
 	it("quotes the seam it stopped at, bounded", () => {
-		const text = `### 6. MCP\ntext\n\n${"x".repeat(400)}\n\n### 7`;
+		const text = `intro\n${"x".repeat(400)}\n\nand the seam it stopped at is \`metrics`;
 		const cut = cutTail(text);
-		expect(cut?.rule).toBe("heading");
+		expect(cut?.rule).toBe("fence");
 		expect(cut?.tail).toHaveLength(CUT_TAIL_CHARS);
-		expect(cut?.tail.endsWith("### 7")).toBe(true);
+		expect(cut?.tail.endsWith("is `metrics")).toBe(true);
 	});
+});
+
+/**
+ * The tails this module used to chase and stopped chasing, because the inference engine's end-of-turn guard owns
+ * them (`fastasfuck serve/engine.cpp::ends_where`: same shapes, same 256-character floor, and a veto that costs one
+ * token in the same stream rather than a whole turn here). Two reasons, both measured:
+ *
+ *  - a bet that survives four vetoes is not settled by a fifth attempt at it, and the veto is tried first;
+ *  - `text-end-guard = off` is an operator asking for no veto, which is what the like-for-like and the sterile runs
+ *    of AGENTS §4 are. A harness that re-derives the veto would put it back on.
+ *
+ * The misses are deliberate and they are named: on a child pointed at a model with no such guard (a hosted provider,
+ * `subagent.model`, `model-override.ts`) a report may now end on a colon or on a seventh heading and be believed.
+ */
+describe("the bets belong to the engine's veto, not to a turn", () => {
+	const BETS = [
+		// A character that continues a sentence. 1598 of 2165 short answers in the local logs ended on a colon
+		// before calling a tool: `Review found real issues. Fixing them:` is a finished intent followed by an action.
+		"The verdict is,",
+		"Two things matter:",
+		"…see the note (",
+		"print(items[",
+		"call runChild(ctx, {",
+		// A heading at a level the answer already used, with a title and written siblings: the shape this module was
+		// written for, and now the engine's. The newline shapes too — a heading counted as a line of the document
+		// must not be its own sibling (the same fix PR #71's review asked for).
+		"### 6. Bridge\nNo MCP.\n\n### 7",
+		"### 6. Bridge\nNo MCP.\n\n### 7\n",
+		"### 1. Hooks\nA vtable.\n\n### 2. Next steps  ",
+		"Review found real issues. Fixing them:",
+		"# A\ntext\n\n# B",
+		// A comment inside a closed block is not a heading, and the first of a level may end an answer.
+		"```python\n# count users\n```\n\n# Summary",
+		"### 6. MCP\nNo MCP in core.\n\n## 7",
+	];
+	for (const text of BETS) {
+		it(`is quiet about: ${JSON.stringify(text.slice(-28))}`, () => {
+			expect(cutTail(text)).toBeUndefined();
+		});
+	}
 });
 
 describe("cutTail stays quiet about a tail that merely looks untidy", () => {
@@ -143,47 +162,24 @@ describe("cutTail stays quiet about a tail that merely looks untidy", () => {
 			expect(cutTail(text)).toBeUndefined();
 		});
 	}
-
-	it("says nothing about empty or whitespace text", () => {
-		expect(cutTail("")).toBeUndefined();
-		expect(cutTail("   \n  \n")).toBeUndefined();
-	});
-});
-
-describe("joinContinuation", () => {
-	it("joins at the seam, inventing no separator", () => {
-		// The provider stopped inside a code span; a newline inserted here would be inside the span.
-		expect(joinContinuation("the guard reads `parser", ".in_content()`")).toBe("the guard reads `parser.in_content()`");
-		// A heading cut before its title: the continuation is the title.
-		expect(joinContinuation("done.\n\n### 7", ". Hooks\nThe vtable is complete.")).toBe("done.\n\n### 7. Hooks\nThe vtable is complete.");
-	});
 });
 
 /**
- * The difference between "no report ends this way" and "a report usually does not end this way", and the one thing
- * it changes: whether a short report gets a turn. Measured on the short answers in the local session logs (2188 text
- * channels under the length floor, every turn the floor has ever walked past): one ended on a certain shape and it
- * was the cut below, and 1598 of the 2165 that went on to call a tool ended on a colon.
+ * A shape needs no length to be a shape. Measured on the short answers in the local logs — 2188 text channels
+ * under the old 256-character floor, so every turn that floor ever walked past: exactly one ended on a shape no
+ * report ends on, at 29 characters, and it was the cut below. The rest of the short tails were bets, and bets are
+ * the block above now.
  */
-describe("certain shapes, and the length a bet needs", () => {
-	it("is certain about a span or a block left open, and about hashes with nothing after them", () => {
-		expect(cutTail("The model kept dropping the final `")).toMatchObject({ rule: "fence", certain: true });
-		expect(cutTail("A report about blocks:\n\n```ts\nconst x = 1;")).toMatchObject({ rule: "fence", certain: true });
-		expect(cutTail("Everything above it is written.\n\n####")).toMatchObject({ rule: "heading", certain: true });
+describe("a shape no report ends on is chased at any length", () => {
+	it("fires on the 29-character report that started this", () => {
+		expect(cutTail("The model kept dropping the final `")).toMatchObject({ rule: "fence" });
+		expect(cutTail("A report about blocks:\n\n```ts\nconst x = 1;")).toMatchObject({ rule: "fence" });
 	});
 
-	it("is not certain about a tail that a finished short answer really does use", () => {
-		expect(cutTail("Review found real issues. Fixing them:")).toMatchObject({ rule: "continuation", certain: false });
-		expect(cutTail("### 1. Method\nWritten.\n\n### 2. Result")).toMatchObject({ rule: "heading", certain: false });
-	});
-
-	it("finishes a certain tail of any length, and waits for a report on a bet", () => {
-		const cut = cutTail("The model kept dropping the final `")!;
-		expect(owesContinuation("The model kept dropping the final `", cut)).toBe(true);
-		const bet = cutTail("Review found real issues. Fixing them:")!;
-		expect(owesContinuation("Review found real issues. Fixing them:", bet)).toBe(false);
-		expect(owesContinuation("x".repeat(CUT_CONTINUE_MIN_CHARS) + ", and the rest", bet)).toBe(true);
-		expect(owesContinuation("A finished sentence.", undefined)).toBe(false);
+	it("gives up nothing to a report that merely looks like the shape", () => {
+		// The same sentence with the span closed is finished, and shorter is not the reason it is believed.
+		expect(cutTail("The model kept dropping the final `")).not.toBeUndefined();
+		expect(cutTail("The model kept dropping the final `.`")).toBeUndefined();
 	});
 });
 
@@ -192,7 +188,7 @@ describe("a report that stops on a backtick", () => {
 	const long = "The rule is in the tail, the floor and the line, and the measurement is in the logs. ".repeat(4);
 	const cut: Array<[string, string]> = [
 		["the last character is a backtick", `${long}and the model stopped on a backtick\``],
-		["a double run after two closed spans", `${long}\`ends_where\`, \`text_end_guard\`, and in \``],
+		["a run left open after two closed spans", `${long}\`ends_where\`, \`text_end_guard\`, and in \``],
 		["two backticks on a line of their own", `${long}the delimiter it dropped:\n\`\``],
 		["a span left open in a heading", `${long}### 4. What the \``],
 		["a block opened and never closed", `${long}the example:\n\`\`\`cpp\nint x = 1;`],
@@ -201,12 +197,21 @@ describe("a report that stops on a backtick", () => {
 		["a closed pair on a long line", `${long}the rule is in \`ends_where\` and \`text_end_guard\`.\n`],
 		["a closed block as the last line", `${long}example:\n\`\`\`cpp\nint x = 1;\n\`\`\`\n`],
 		["doubled and single runs, all closed", `${long}Use \`\`inline code\`\` and \`a span\` here\n`],
-		["closed spans then a period", "It reads the \`line\`, the \`ticks\` and the \`fence\`.\n"],
+		["closed spans then a period", `It reads the \`line\`, the \`ticks\` and the \`fence\`.\n`],
 	];
 	it.each(cut)("%s is a cut", (_name, report) => {
-		expect(cutTail(report)?.certain).toBe(true);
+		expect(cutTail(report)?.rule).toBe("fence");
 	});
 	it.each(kept)("%s is finished", (_name, report) => {
 		expect(cutTail(report)).toBeUndefined();
+	});
+});
+
+describe("joinContinuation", () => {
+	it("joins at the seam, inventing no separator", () => {
+		// The provider stopped inside a code span; a newline inserted here would be inside the span.
+		expect(joinContinuation("the guard reads `parser", ".in_content()`")).toBe("the guard reads `parser.in_content()`");
+		// A heading cut before its title: the continuation is the title.
+		expect(joinContinuation("done.\n\n###", " 7. Hooks\nThe vtable is complete.")).toBe("done.\n\n### 7. Hooks\nThe vtable is complete.");
 	});
 });

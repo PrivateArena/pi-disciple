@@ -201,10 +201,12 @@ pi-subagent                direction
      session budget set ──> budget/session-budget.ts ──> a later run that spends its budget is granted that rung, once, on its own base (no dialog);
             its own ceiling then asks, with the same rung at the front of the ladder marked "remembered, this run only"
      no report (cut off, or markup) ──> final-report.ts ──> one tool-less turn ──> reportSource: rescued
-     report the provider stopped mid-thought (honest `stop`, six sections unwritten) ──> report-tail.ts reads the last line
+     report the provider stopped mid-thought (honest `stop`, a span or a block left open) ──> report-tail.ts reads the last line
             ──> the same one turn, whose text is APPENDED (a continuation replaces nothing) ──> reportSource: rescued
-            ──> seam judged again where the writing ended (report-tail.ts::RESUME_MIN_CHARS: a continuation glued
-                to a heading seam does not leave a heading as its last line, so the joined text is not the judge)
+            ──> seam judged again on the joined document, because what is left to chase is a structure: an open span
+                or block is finished only when its closer arrived (the bets - a comma, a colon, a heading whose
+                siblings have bodies - belong to the inference engine's `text-end-guard`, a veto that costs one token
+                in the same stream where this costs a whole turn, and one the operator may have switched off)
             ──> still ending mid-thought, or `subagent.continueCutReport` off ──> reportSource: cut + the seam quoted
                    in the parent's header, in the card, and in the report file's own `cut:` line, so the next reader
                    continues it instead of building on half an answer (`delegation.ts` teaches that move)

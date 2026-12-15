@@ -27,9 +27,7 @@ import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
 import { pickEarlier, type Exit } from "./run-exit.ts";
 import {
 	cutTail,
-	owesContinuation,
 	joinContinuation,
-	RESUME_MIN_CHARS,
 	type CutEvidence,
 	type CutRule,
 } from "./report-tail.ts";
@@ -567,7 +565,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 	let source: ReportSource = "salvaged";
 	let reportReason: ReportReason | undefined;
 	let reportTail: string | undefined;
-	/** Which tail rule fired, for the log: `heading` `fence` `continuation`. */
+	/** Which tail rule fired, for the log: `heading` `fence`. */
 	let cutRule: CutRule | undefined;
 	try {
 		const fresh = reportShapeOf(session);
@@ -581,15 +579,15 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			shape,
 			allowed: input.requireFinalReport !== false,
 			cut: cut !== undefined,
-			// A tail no report ends on is finished at any length; a comma on a one-line answer is cheaper to re-ask
-			// for than to spend a turn on, and is labelled all the same (`report-tail.ts::owesContinuation`).
-			continueCut: input.continueCutReport !== false && owesContinuation(report, cut),
+			// Every shape report-tail still knows is one no finished report ends on, at any length: a 29-character
+			// answer that stops inside a code span owes the parent a sentence, and nothing about its length says
+			// otherwise (`report-tail.ts`; the bets - a comma, a colon, a titled heading - are the engine's veto).
+			continueCut: input.continueCutReport !== false && cut !== undefined,
 		});
 		log.line("report_check", {
 				exit: finalExit,
 				shape,
 				cut: cut?.rule,
-				certain: cut?.certain,
 				rescue: plan.rescue,
 				skip: plan.skip,
 				reminders,
@@ -616,18 +614,17 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 				// A continuation finishes the message it continues, so both halves are the report; a rescue after a
 				// run that never reported replaces narration that was never a report. Swapping the halves of a cut
 				// report would throw away everything before the seam the detector just found.
-				const continued = plan.reason === "cut" ? outcome.text : "";
 				report = plan.reason === "cut" ? joinContinuation(report, outcome.text) : outcome.text;
 				shape = reportShapeOf(session).shape;
-				// Re-judge where the writing actually ended. After a continuation that is *not* the last line of the
-				// whole: the continuation is glued to the seam inline, so a report that was cut on a heading keeps
-				// that heading as its last line however well the continuation finished it. Measured on the live
-				// model: a child told to stop on `### 5. Next steps` answered the continuation prompt with one long
-				// sentence, and the joined line read as a heading with no body under it — a finished report still
-				// labelled CUT OFF, with a seam quoted out of the middle of a word. Too little continuation to have
-				// finished anything ("Done.") leaves the seam's own verdict standing instead.
-				const added = continued.replace(/\s+/g, "").length;
-				cut = shape !== "report" ? undefined : added >= RESUME_MIN_CHARS ? cutTail(continued) : cutTail(report);
+				// Judge the whole document the child ended with. It used to be the continuation alone, above a character
+				// floor this file no longer has, because a continuation glued to a *heading* seam left that heading as the
+				// joined last line and a finished report kept its CUT OFF label. Every seam this file still chases is a
+				// structure instead of a title - an open span, an open block, bare hashes - and a structure is only
+				// finished once its closer is on the page: judged alone, the tick that closes a seam span looks like one
+				// left open, and a block the continuation completed still looked open too. A reply that closes nothing
+				// ("Done." after a seam inside a span) still reads as open, so the label survives on its own merits and
+				// needs no length to keep it.
+				cut = shape !== "report" ? undefined : cutTail(report);
 			}
 			// A cut report keeps its label whatever produced the text: a child that stopped mid-sentence twice has
 			// been asked once, and the parent still has to know the answer has a hole in it.

@@ -764,12 +764,13 @@ describe("the report guarantee", () => {
 		expect(Date.now() - started).toBeLessThan(5_000);
 	});
 
-	/** Long enough to be worth a turn to finish (`report-tail.ts::CUT_CONTINUE_MIN_CHARS`). */
+	/** A report the provider left inside an inline code span: a shape no finished report ends on (`report-tail.ts`). */
 	const LONG_CUT =
 		"## Report: rpi vs the TS bridge\n\n### 1. Hooks\nThe PluginApi vtable names twenty slots, all optional and " +
 		"appended-only, so an older extension still loads against a newer host.\n\n### 6. MCP\nNo MCP in the core: " +
 		"the adapter is an external extension over stdio and Streamable HTTP, and the file-IO bridge is explicitly " +
-		"not MCP. Nothing under `crates/` reads an mcp.json, and no test names a server.\n\n### 7";
+		"not MCP. Nothing under `crates/` reads an mcp.json, and no test names a server.\n\nThe metrics are collected " +
+		"over `prometheus` and exposed on `";
 	const cutReport = (text: string) =>
 		[{ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } as never];
 
@@ -786,7 +787,7 @@ describe("the report guarantee", () => {
 		});
 		expect(spy.promptArgs?.length).toBe(2);
 		// The seam is quoted at the child, because "continue" alone is answered by a summary of the whole report.
-		expect(spy.promptArgs?.[1]).toContain("### 7");
+		expect(spy.promptArgs?.[1]).toContain("exposed on `");
 		expect(spy.promptArgs?.[1]).toMatch(/Continue that message from exactly that point/);
 		expect(spy.activeTools?.at(-1)).toEqual([]);
 		// Both halves: the first is the report up to the seam, and dropping it would throw away the work.
@@ -805,7 +806,7 @@ describe("the report guarantee", () => {
 			aborted: false,
 			steers: [],
 			finalText:
-				" The remaining sections cover the transport, the backpressure model, the metrics, and the rollout " +
+				"/metrics`, and the remaining sections cover the transport, the backpressure model and the rollout " +
 				"plan, none of which the run got to before its server closed the stream.",
 		};
 		const result = await runChild({
@@ -820,8 +821,9 @@ describe("the report guarantee", () => {
 		expect(result.text).toContain("rollout plan");
 	});
 
-	it("keeps the label when the continuation answers with less than a sentence", async () => {
-		// "Done." is a reply to the prompt, not the six sections that were never written.
+	it("keeps the label when the continuation closes nothing", async () => {
+		// "Done." is a reply to the prompt, not the span the report was cut inside: the joined document still has
+		// the tick it started with and no matcher for it, which is what keeps the label - no character count.
 		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: " Done." };
 		const result = await runChild({
 			...input(),
@@ -831,8 +833,9 @@ describe("the report guarantee", () => {
 			},
 		});
 		expect(result.reportSource).toBe("cut");
-		// The seam is quoted off the text the parent gets, so it carries the reply that failed to finish it.
-		expect(result.reportTail?.endsWith("### 7Done.")).toBe(true);
+		// The seam is quoted off the text the parent gets, so it carries the reply that failed to finish it. The
+		// continuation is trimmed before it is glued, which is why there is no space between the tick and "Done.".
+		expect(result.reportTail?.endsWith("exposed on `Done.")).toBe(true);
 	});
 
 	it("labels a cut report and does not chase it when subagent.continueCutReport is off", async () => {
@@ -848,28 +851,31 @@ describe("the report guarantee", () => {
 		expect(spy.promptArgs?.length).toBe(1);
 		expect(result.reportSource).toBe("cut");
 		// The quoted seam is the whole point of the label: it is what the parent hands to the next child.
-		expect(result.reportTail?.endsWith("### 7")).toBe(true);
+		expect(result.reportTail?.endsWith("and exposed on `")).toBe(true);
 		expect(result.text).toBe(LONG_CUT);
 	});
 
-	it("labels a short cut report without spending a turn on it", async () => {
-		// Measured on the server: continued from a one-line answer that stopped at a seam, a model repeats the line
-		// or closes a structure that was never open. A 40-character report is cheaper to re-ask for than to chase.
-		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+	it("spends the turn on a short report too, because a shape needs no length", async () => {
+		// Measured on the engine, and the reason the length floor was dropped: of 2188 short answers in the local
+		// logs, the only one that ended on a shape no report ends on was this 29-character cut, at stop.
+		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: "control_token`, which the harness never saw." };
 		const result = await runChild({
 			...input(),
 			sessionFactory: async () => {
-				spy.messages = cutReport("## Report\n\n### 6. MCP\nNo MCP in core.\n\n### 7");
+				spy.messages = cutReport("The model kept dropping the final `");
 				return stubSession(spy);
 			},
 		});
-		expect(spy.promptArgs?.length).toBe(1);
-		expect(result.reportSource).toBe("cut");
-		expect(result.reportTail?.endsWith("### 7")).toBe(true);
+		expect(spy.promptArgs?.length).toBe(2);
+		expect(result.reportSource).toBe("rescued");
+		expect(result.text).toBe("The model kept dropping the final `control_token`, which the harness never saw.");
 	});
 
 	it("says so when the continuation stops mid-thought too", async () => {
-		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: ". Hooks, and the ones worth naming are:" };
+		// The reply came back and never closed the span the seam had opened: asked once, never again, because a
+		// second cut is reported to the parent, not chased for another turn. (The colon on its last line proves
+		// nothing here - that tail is the engine's veto, not a reason for a turn.)
+		const spy: Spy = { disposed: false, aborted: false, steers: [], finalText: "/metrics, and the ones worth naming are:" };
 		const result = await runChild({
 			...input(),
 			sessionFactory: async () => {

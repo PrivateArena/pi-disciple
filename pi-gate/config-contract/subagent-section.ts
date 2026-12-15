@@ -318,9 +318,13 @@ export interface SubagentLimits {
 	 *
 	 * A server can close a stream in the middle of a sentence and call it a clean stop: the message is the report,
 	 * `stopReason` is honest, and nothing in the protocol says the answer has a hole in it. `report-tail.ts` reads
-	 * the hole off the last line instead. With this on, that child gets one tool-less turn to write the rest, which
-	 * is appended to what it already wrote; with it off the run says so and stops, leaving the parent to continue it
-	 * somewhere else. Either way a report that still ends mid-thought is labelled `cut`, never `final`.
+	 * the hole off the last line instead - and only the shapes no finished report ends on: an unclosed ``` block,
+	 * a code span the stream stopped inside, a run of hashes with nothing after. The bets (a comma, a colon, a
+	 * heading whose siblings have bodies) belong to the inference engine's own guard, `text-end-guard`: it pays a
+	 * token where this pays a turn, it is tried first, and an operator switching it off for a like-for-like run did
+	 * not ask the harness to put the veto back. With this on, that child gets one tool-less turn to write the rest,
+	 * which is appended to what it already wrote; with it off the run says so and stops, leaving the parent to
+	 * continue it somewhere else. Either way a report that still ends mid-thought is labelled `cut`, never `final`.
 	 */
 	continueCutReport: boolean;
 	/**
