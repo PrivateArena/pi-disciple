@@ -79,6 +79,39 @@ function headingLevel(line: string): number {
  * Is this report unfinished? `undefined` means the tail is consistent with a complete answer — which is *not*
  * a claim that the answer is right, only that the text has no way of saying it was cut.
  */
+/**
+ * Is a code span left open on this line? Not "an odd number of backticks": CommonMark closes a span with a run of
+ * backticks the SAME length as the one that opened it, so a line ending in `` `` `` has one span open and not two
+ * closed, and "`a` `` " is open as well. Runs are matched as they end; a run the line stopped inside is open, because
+ * a report cut mid-span ends exactly there. A run of three at the head of a line is fence markup, which the caller
+ * judges as a block instead - the same rule the inference engine's guard runs (fastasfuck
+ * serve/output_parser.cpp), so the two do not disagree about which half of a report is missing.
+ */
+function spanLeftOpen(line: string): boolean {
+	const open: number[] = []; // run lengths waiting for a run of the same length
+	let run = 0;
+	let head = true; // nothing but ticks and white space so far: a run of three here is a fence marker
+	const flush = () => {
+		if (!run) return;
+		const len = run;
+		run = 0;
+		if (head && len >= 3) return; // the block's markup, not a span
+		const at = open.indexOf(len);
+		if (at >= 0) open.splice(at, 1); // this run closes the one of its length
+		else open.push(len);
+	};
+	for (const ch of line) {
+		if (ch === "`") {
+			run++;
+			continue;
+		}
+		flush();
+		if (ch !== " " && ch !== "\t") head = false;
+	}
+	flush();
+	return open.length > 0 || run > 0;
+}
+
 export function cutTail(text: string): CutEvidence | undefined {
 	const lines = text.split("\n");
 	let last = -1;
@@ -111,7 +144,7 @@ export function cutTail(text: string): CutEvidence | undefined {
 		certain,
 	});
 	// The last line is counted too: it may close the block, or open one that nothing follows.
-	if ((FENCE_LINE.test(line) ? !fence : fence) || (!FENCE_LINE.test(line) && (line.match(/`/g)?.length ?? 0) % 2 === 1))
+	if ((FENCE_LINE.test(line) ? !fence : fence) || (!FENCE_LINE.test(line) && spanLeftOpen(line)))
 		return evidence("fence", true);
 	// A comma, a colon or an open bracket is not how a sentence ends (a semicolon can be: see CONTINUATION_TAIL).
 	// Not certain, and measured: of the short answers in the local session logs, 1598 of 2165 that went on to call a

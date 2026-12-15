@@ -186,3 +186,27 @@ describe("certain shapes, and the length a bet needs", () => {
 		expect(owesContinuation("A finished sentence.", undefined)).toBe(false);
 	});
 });
+
+describe("a report that stops on a backtick", () => {
+	// The class the operator reports as happening a lot, in the shapes the engine itself answered in.
+	const long = "The rule is in the tail, the floor and the line, and the measurement is in the logs. ".repeat(4);
+	const cut: Array<[string, string]> = [
+		["the last character is a backtick", `${long}and the model stopped on a backtick\``],
+		["a double run after two closed spans", `${long}\`ends_where\`, \`text_end_guard\`, and in \``],
+		["two backticks on a line of their own", `${long}the delimiter it dropped:\n\`\``],
+		["a span left open in a heading", `${long}### 4. What the \``],
+		["a block opened and never closed", `${long}the example:\n\`\`\`cpp\nint x = 1;`],
+	];
+	const kept: Array<[string, string]> = [
+		["a closed pair on a long line", `${long}the rule is in \`ends_where\` and \`text_end_guard\`.\n`],
+		["a closed block as the last line", `${long}example:\n\`\`\`cpp\nint x = 1;\n\`\`\`\n`],
+		["doubled and single runs, all closed", `${long}Use \`\`inline code\`\` and \`a span\` here\n`],
+		["closed spans then a period", "It reads the \`line\`, the \`ticks\` and the \`fence\`.\n"],
+	];
+	it.each(cut)("%s is a cut", (_name, report) => {
+		expect(cutTail(report)?.certain).toBe(true);
+	});
+	it.each(kept)("%s is finished", (_name, report) => {
+		expect(cutTail(report)).toBeUndefined();
+	});
+});
