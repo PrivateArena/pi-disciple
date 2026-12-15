@@ -186,6 +186,20 @@ export interface SubagentDetails extends SubagentCardFields {
 	 * that the answer stops depending on which role happened to run.
 	 */
 	sampling?: string;
+	/**
+	 * How this call was scheduled: the mode pi's tool registry held for `subagent` when the call was
+	 * admitted. `"parallel"` means the model may issue several subagent calls in one message and they run
+	 * together (up to `maxConcurrent` of them); `"sequential"` means one child at a time. A frontend badges
+	 * the card from this without reading the config. Absent on a runtime that predates it.
+	 */
+	executionMode?: "parallel" | "sequential";
+	/** When `executionMode` is `"parallel"`: how many children may run at once (`subagent.maxConcurrent`) — the badge's denominator. */
+	maxConcurrent?: number;
+	/**
+	 * How many subagent runs were active when this call was admitted, this one included — the badge's numerator.
+	 * Absent when sequential: one child at a time has no roster to count.
+	 */
+	activeRuns?: number;
 	error?: string;
 	/** The task, so a running card can say what the child is doing. */
 	task?: string;

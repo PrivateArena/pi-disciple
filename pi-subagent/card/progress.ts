@@ -41,6 +41,12 @@ export interface ProgressContext {
 	nestedCalls: number;
 	/** A granted extension, so a card that stays open for minutes says the run has more rope than it started with. */
 	ceiling?: CeilingReport;
+	/** The scheduling mode this call was admitted under, for the card's badge (see `SubagentDetails.executionMode`). */
+	executionMode?: "parallel" | "sequential";
+	/** When parallel: the fan-out ceiling, the badge's denominator. */
+	maxConcurrent?: number;
+	/** Runs active at admission, this one included — the badge's numerator. */
+	activeRuns?: number;
 }
 
 /**
@@ -70,6 +76,9 @@ export function progressDetails(progress: RunProgress, host: ProgressContext): S
 		childSessionFile: progress.childSessionFile,
 		turnLogFile: progress.turnLogFile,
 		ceiling: host.ceiling,
+		executionMode: host.executionMode,
+		maxConcurrent: host.maxConcurrent,
+		activeRuns: host.activeRuns,
 		task: host.task,
 		model: host.model,
 		thinking: host.thinking,

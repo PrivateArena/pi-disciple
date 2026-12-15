@@ -131,6 +131,21 @@ describe("the subagent tool declaration", () => {
 		expect(register().tool.executionMode).toBe("sequential");
 	});
 
+	it("announces the mode when a running session's config flips it", async () => {
+		// pi snapshots `executionMode` at registration, so the flip re-registers the tool — and the human gets
+		// a toast, because a mid-conversation config edit is otherwise invisible until the next card badges it.
+		const agentDir = configDir({ subagent: { parallel: false } });
+		const { handlers } = register();
+		const notices: string[] = [];
+		const event = { systemPromptOptions: promptOptions() };
+		const ctx = { cwd: join(agentDir, "repo"), isProjectTrusted: () => false, ui: { notify: (text: string) => void notices.push(text) } };
+		for (const handler of handlers.get("before_agent_start") ?? []) await handler(event, ctx);
+		expect(notices).toEqual([]); // no flip on the run that started under the same config
+		configDir({ subagent: { parallel: true, maxConcurrent: 2 } });
+		for (const handler of handlers.get("before_agent_start") ?? []) await handler(event, ctx);
+		expect(notices.some((text) => text.includes("execution mode is now parallel"))).toBe(true);
+	});
+
 	it("does not require a role, so an unnamed call is a default and not a schema error", () => {
 		// Mirrors pi's validateToolArguments: an ajv check over `parameters`.
 		const check = Compile(tool.parameters);

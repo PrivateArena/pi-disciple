@@ -601,4 +601,31 @@ describe("the budget extension in the result", () => {
 		});
 		expect(details.ceiling).toEqual({ reason: "maxTurns", outcome: "granted", turns: 20, minutes: 5 });
 	});
+
+	it("carries the scheduling mode on the live and settled card, so a frontend can badge it", () => {
+		const live = progressDetails({ turns: 1, toolCalls: 0, elapsedMs: 1, phase: "thinking" }, {
+			role: "explore",
+			task: "t",
+			shimTools: [],
+			nestedCalls: 0,
+			executionMode: "parallel",
+			maxConcurrent: 3,
+			activeRuns: 2,
+		});
+		expect(live.executionMode).toBe("parallel");
+		expect(live.maxConcurrent).toBe(3);
+		expect(live.activeRuns).toBe(2);
+		const settled = composeResult(child(), "explore", 20_000, 1000, { executionMode: "parallel", maxConcurrent: 3, activeRuns: 2 });
+		expect(settled.details.executionMode).toBe("parallel");
+		expect(settled.details.maxConcurrent).toBe(3);
+		expect(settled.details.activeRuns).toBe(2);
+		// A sequential run reports the mode alone: one child at a time has no ceiling and no roster.
+		const solo = composeResult(child(), "explore", 20_000, 1000, { executionMode: "sequential" });
+		expect(solo.details.executionMode).toBe("sequential");
+		expect(solo.details.maxConcurrent).toBeUndefined();
+		expect(solo.details.activeRuns).toBeUndefined();
+		// A host that names no scheduling says nothing rather than guessing.
+		const quiet = progressDetails({ turns: 1, toolCalls: 0, elapsedMs: 1, phase: "thinking" }, { role: "explore", task: "t", shimTools: [], nestedCalls: 0 });
+		expect(quiet.executionMode).toBeUndefined();
+	});
 });

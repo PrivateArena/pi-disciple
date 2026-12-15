@@ -294,6 +294,14 @@ export default function piSubagent(pi: ExtensionAPI) {
 					limits.parallel ? Math.max(1, limits.maxConcurrent) : 1,
 				);
 				claimed = true;
+				// The scheduling mode this call was admitted under, for the card's badge: the roster is read after the
+				// claim, so the count includes this run. A sequential run reports the mode alone — one child at a time
+				// has no ceiling to show and no roster to count. Same expression as the mode `before_agent_start`
+				// registers the tool under, so the badge and the registration never disagree.
+				const scheduling: { executionMode: "parallel" | "sequential"; maxConcurrent?: number; activeRuns?: number } =
+					limits.parallel && limits.maxConcurrent > 1
+						? { executionMode: "parallel", maxConcurrent: Math.max(1, limits.maxConcurrent), activeRuns: runningGuards().length }
+						: { executionMode: "sequential" };
 				// The same run, addressable by a client that is not this extension. Registered beside the guard, not
 				// after it: a child the guard will not start is a child nothing should be able to stop.
 				const liveRunHandle = registerRun({
@@ -358,6 +366,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 							shimTools: shimNames,
 							nestedCalls: tally.calls,
 							ceiling,
+							...scheduling,
 						}),
 					});
 				};
@@ -438,6 +447,7 @@ export default function piSubagent(pi: ExtensionAPI) {
 					// Taken here rather than at the moment of the stop, so a human who clicked just as the child
 					// reported still gets their words read by the parent instead of a run that looks self-ended.
 					stoppedBy: liveRun?.takeStop(),
+					...scheduling,
 				});
 			} finally {
 				if (heartbeat) clearInterval(heartbeat);
@@ -478,6 +488,10 @@ export default function piSubagent(pi: ExtensionAPI) {
 			subagentTool.executionMode = mode;
 			pi.registerTool(subagentTool);
 			registeredMode = mode;
+			// The flip is the human's own config edit, but the session that carries it may be mid-conversation, and
+			// pi snapshots the mode at registration: say it out loud so nobody wonders which mode the next call runs
+			// under. The card's badge (`details.executionMode`) carries the per-call truth from here on.
+			ctx.ui.notify(`[subagent] execution mode is now ${mode} (subagent.parallel)`, "info");
 		}
 		const active = pi.getActiveTools();
 		const has = active.includes("subagent");
