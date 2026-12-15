@@ -31,13 +31,20 @@ export interface CutEvidence {
 	rule: CutRule;
 	/** Enough of the end to quote back to the child that has to carry on writing it. */
 	tail: string;
+	/**
+	 * No finished report ends this way whatever its length, as opposed to an ending that usually means a cut and
+	 * sometimes means a sentence (`continuation`, and a heading whose siblings have no bodies either). Decides
+	 * whether the length below applies (`continueCut`).
+	 */
+	certain: boolean;
 }
 
 /** What gets quoted in a report header or a continuation prompt. */
 export const CUT_TAIL_CHARS = 160;
 
 /**
- * How long a report must be before it is worth a turn to finish it (`pi-subagent/child.ts`).
+ * How long a report must be before a *bet* about its tail is worth a turn to finish (`pi-subagent/child.ts`,
+ * `owesContinuation`). A shape no report ends on ignores this: see there.
  *
  * Labelling costs nothing and a short answer can be wrong to chase: measured against the inference server, a model
  * asked to carry on from a one-line answer that ended on a comma repeats itself, closes a structure that was never
@@ -98,17 +105,36 @@ export function cutTail(text: string): CutEvidence | undefined {
 		}
 	}
 	const line = lines[last].trim();
-	const evidence = (rule: CutRule): CutEvidence => ({ rule, tail: text.trimEnd().slice(-CUT_TAIL_CHARS) });
+	const evidence = (rule: CutRule, certain: boolean): CutEvidence => ({
+		rule,
+		tail: text.trimEnd().slice(-CUT_TAIL_CHARS),
+		certain,
+	});
 	// The last line is counted too: it may close the block, or open one that nothing follows.
 	if ((FENCE_LINE.test(line) ? !fence : fence) || (!FENCE_LINE.test(line) && (line.match(/`/g)?.length ?? 0) % 2 === 1))
-		return evidence("fence");
+		return evidence("fence", true);
 	// A comma, a colon or an open bracket is not how a sentence ends (a semicolon can be: see CONTINUATION_TAIL).
-	if (CONTINUATION_TAIL.test(line)) return evidence("continuation");
+	// Not certain, and measured: of the short answers in the local session logs, 1598 of 2165 that went on to call a
+	// tool ended on a colon ("Fixing them:"), which is a finished intent followed by an action.
+	if (CONTINUATION_TAIL.test(line)) return evidence("continuation", false);
 	// A run of hashes with nothing after it is a heading the stream stopped writing, and no report ends on hashes
 	// alone: unlike a whole heading line, this says nothing about what came before.
-	if (/^#{1,6}$/.test(line)) return evidence("heading");
+	if (/^#{1,6}$/.test(line)) return evidence("heading", true);
 	const level = headingLevel(line);
-	return level > 0 && levels.has(level) ? evidence("heading") : undefined;
+	return level > 0 && levels.has(level) ? evidence("heading", false) : undefined;
+}
+
+/**
+ * Is this cut worth a turn to finish?
+ *
+ * A shape no report ends on is worth it at any length: an answer of 29 characters that stops inside an inline code
+ * span (measured, on the inference engine's own turn) is not a finished thought, and nothing about its length says
+ * it is. A bet about a tail is a different trade — a one-line answer asked to continue repeats itself or closes a
+ * structure that was never open — so those wait for `CUT_CONTINUE_MIN_CHARS`.
+ */
+export function owesContinuation(report: string, cut: CutEvidence | undefined): boolean {
+	if (!cut) return false;
+	return cut.certain || report.length >= CUT_CONTINUE_MIN_CHARS;
 }
 
 /**

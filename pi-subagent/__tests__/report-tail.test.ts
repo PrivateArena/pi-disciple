@@ -14,7 +14,13 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { cutTail, CUT_TAIL_CHARS, joinContinuation } from "../report-tail.ts";
+import {
+	CUT_CONTINUE_MIN_CHARS,
+	cutTail,
+	CUT_TAIL_CHARS,
+	joinContinuation,
+	owesContinuation,
+} from "../report-tail.ts";
 
 describe("cutTail fires on a tail a finished report cannot produce", () => {
 	it("counts a sibling heading whether or not the cut line ended with a newline", () => {
@@ -150,5 +156,33 @@ describe("joinContinuation", () => {
 		expect(joinContinuation("the guard reads `parser", ".in_content()`")).toBe("the guard reads `parser.in_content()`");
 		// A heading cut before its title: the continuation is the title.
 		expect(joinContinuation("done.\n\n### 7", ". Hooks\nThe vtable is complete.")).toBe("done.\n\n### 7. Hooks\nThe vtable is complete.");
+	});
+});
+
+/**
+ * The difference between "no report ends this way" and "a report usually does not end this way", and the one thing
+ * it changes: whether a short report gets a turn. Measured on the short answers in the local session logs (2188 text
+ * channels under the length floor, every turn the floor has ever walked past): one ended on a certain shape and it
+ * was the cut below, and 1598 of the 2165 that went on to call a tool ended on a colon.
+ */
+describe("certain shapes, and the length a bet needs", () => {
+	it("is certain about a span or a block left open, and about hashes with nothing after them", () => {
+		expect(cutTail("The model kept dropping the final `")).toMatchObject({ rule: "fence", certain: true });
+		expect(cutTail("A report about blocks:\n\n```ts\nconst x = 1;")).toMatchObject({ rule: "fence", certain: true });
+		expect(cutTail("Everything above it is written.\n\n####")).toMatchObject({ rule: "heading", certain: true });
+	});
+
+	it("is not certain about a tail that a finished short answer really does use", () => {
+		expect(cutTail("Review found real issues. Fixing them:")).toMatchObject({ rule: "continuation", certain: false });
+		expect(cutTail("### 1. Method\nWritten.\n\n### 2. Result")).toMatchObject({ rule: "heading", certain: false });
+	});
+
+	it("finishes a certain tail of any length, and waits for a report on a bet", () => {
+		const cut = cutTail("The model kept dropping the final `")!;
+		expect(owesContinuation("The model kept dropping the final `", cut)).toBe(true);
+		const bet = cutTail("Review found real issues. Fixing them:")!;
+		expect(owesContinuation("Review found real issues. Fixing them:", bet)).toBe(false);
+		expect(owesContinuation("x".repeat(CUT_CONTINUE_MIN_CHARS) + ", and the rest", bet)).toBe(true);
+		expect(owesContinuation("A finished sentence.", undefined)).toBe(false);
 	});
 });

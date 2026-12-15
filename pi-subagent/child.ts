@@ -27,7 +27,7 @@ import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
 import { pickEarlier, type Exit } from "./run-exit.ts";
 import {
 	cutTail,
-	CUT_CONTINUE_MIN_CHARS,
+	owesContinuation,
 	joinContinuation,
 	RESUME_MIN_CHARS,
 	type CutEvidence,
@@ -581,11 +581,19 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 			shape,
 			allowed: input.requireFinalReport !== false,
 			cut: cut !== undefined,
-			// The turn is spent on a report with substance: a one-line answer that stops on a comma is cheaper to
-			// re-ask for than to continue, and is labelled all the same (`report-tail.ts`).
-			continueCut: input.continueCutReport !== false && report.length >= CUT_CONTINUE_MIN_CHARS,
+			// A tail no report ends on is finished at any length; a comma on a one-line answer is cheaper to re-ask
+			// for than to spend a turn on, and is labelled all the same (`report-tail.ts::owesContinuation`).
+			continueCut: input.continueCutReport !== false && owesContinuation(report, cut),
 		});
-		log.line("report_check", { exit: finalExit, shape, cut: cut?.rule, rescue: plan.rescue, skip: plan.skip, reminders });
+		log.line("report_check", {
+				exit: finalExit,
+				shape,
+				cut: cut?.rule,
+				certain: cut?.certain,
+				rescue: plan.rescue,
+				skip: plan.skip,
+				reminders,
+			});
 		source = salvageSource(shape);
 		if (plan.rescue && plan.reason) {
 			reportReason = plan.reason;
