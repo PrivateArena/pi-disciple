@@ -54,6 +54,17 @@ export const NEVER_READ_HEADS: ReadonlySet<string> = new Set([
 	"env", "xargs", "parallel", "watch", "nohup", "sudo", "doas", "eval", "exec", "command", "builtin", "trap", "at",
 ]);
 
+/**
+ * Heads whose whole job is to let time pass.
+ * A wait retires every answer in its own command and every answer cached before it, because the world aged even though no call wrote.
+ * `sleep 1; tail -2 build.log` is the batch-shaped `tail -f`: the model is waiting for the world to change, and it does — the clock moves, and whatever runs outside the gate (a soak test, a build, a server) writes.
+ * Same rule as {@link WRITE_FLAGS}' `tail -f`: a reader whose answer genuinely changes with time must never be answered from memory.
+ * Classified a write, so the call runs freely AND retires the ledger — after a wait the earlier answers are stale too, because the world aged.
+ * The head decides, and the segmentation puts the wait at a head of its own for every shape a wait takes: `;`, `&&`, a newline and a pipe stage each split it out (`cat f | sleep 1` is judged on its `sleep 1` stage), and the path and the env prefix are peeled before the head is read (`/bin/sleep 1`, `FOO=1 sleep 1`).
+ * A sleep as an *argument* is not a wait: `grep -c sleep build.log` stays a read.
+ */
+export const WAIT_HEADS: ReadonlySet<string> = new Set(["sleep"]);
+
 /** Heads whose *second word* decides: `git status` reads, `git commit` does not. */
 export const READ_ONLY_SUBCOMMANDS: ReadonlySet<string> = new Set(["git", "cargo", "go", "npm", "pnpm", "yarn", "bun", "docker", "kubectl", "pip", "pip3", "uv", "gh", "rustup", "systemctl", "service"]);
 
@@ -131,7 +142,7 @@ export function isReadOnlySegment(seg: string, config: LoopConfig): boolean {
 
 	const tokens = tokenize(peelEnvPrefix(normalised).command);
 	const head = (tokens[0] ?? "").split("/").pop() ?? "";
-	if (!head || NEVER_READ_HEADS.has(head)) return false;
+	if (!head || NEVER_READ_HEADS.has(head) || WAIT_HEADS.has(head)) return false;
 	for (const flag of WRITE_FLAGS[head] ?? []) {
 		if (carriesWriteFlag(tokens, flag)) return false;
 	}

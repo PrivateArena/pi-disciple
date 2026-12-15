@@ -79,6 +79,23 @@ describe("what a call does to the world", () => {
 		expect(effect("bash", bash("git log --output=history.txt"))).toBe("write");
 	});
 
+	it("calls a wait a write, because the time it lets pass changes every answer behind it", () => {
+		// The poll that produced this rule: `sleep 1; date; tail` re-asked every second while a soak test wrote the logs from outside the gate.
+		// Every segment is a proven reader, but the command's own `sleep` is the model saying "I am waiting for the world to change" -- and it is: the clock moved and the writer wrote.
+		// A wait is the batch-shaped `tail -f`, and the guard's own rule for those is: never answered from memory.
+		expect(effect("bash", bash("sleep 1; date +%H:%M:%S; tail -2 driver.log; tail -1 checks.log"))).toBe("write");
+		expect(effect("bash", bash("sleep 2 && tail -5 build.log"))).toBe("write");
+		expect(effect("bash", bash("sleep 1\ntail -2 f"))).toBe("write");
+		expect(effect("bash", bash("cat f | sleep 1"))).toBe("write");
+		expect(effect("bash", bash("/bin/sleep 1; tail f"))).toBe("write");
+		expect(effect("bash", bash("FOO=1 sleep 1; tail f"))).toBe("write");
+		// The word `sleep` as an argument is not a wait, and a reader the human declares stays one: the same precedence every other built-in doubt has.
+		expect(effect("bash", bash("grep -c sleep build.log"))).toBe("read");
+		expect(effect("bash", bash('echo "sleep 1"'))).toBe("read");
+		const declared: LoopConfig = { ...LOOP, readOnlyCommands: ["sleep *"] };
+		expect(effect("bash", bash("sleep 1; tail -2 build.log"), declared)).toBe("read");
+	});
+
 	it("knows an input redirect reads a file and an output redirect makes one", () => {
 		expect(effect("bash", bash("wc -l < notes.md | head"))).toBe("read");
 		expect(effect("bash", bash("grep x <<< y 2>/dev/null | head"))).toBe("read");
@@ -290,6 +307,28 @@ describe("observeCall", () => {
 		for (let i = 0; i < 3; i++) observeCall(call(GREP, `c${i}`), LOOP, state);
 		expect(observeCall(call("edit a.rs", "w1"), LOOP, state)).toBeUndefined();
 		expect(observeCall(call(GREP, "c4"), LOOP, state)).toBeUndefined();
+	});
+
+	it("a poll that waits for an outside writer runs every time it is asked", () => {
+		const state = createLoopGuardState();
+		// Verbatim in shape from the soak run that produced this rule: the identical poll every second while the stress test wrote the logs from outside the gate.
+		// The old answer to the second asking was "nothing since could change the answer" -- a false note, because the clock had moved and the writer had not stopped.
+		const poll = "sleep 1; date +%H:%M:%S; tail -2 driver.log; tail -1 checks.log";
+		for (let i = 0; i < 4; i++) expect(observeCall(call(poll, `p${i}`), LOOP, state)).toBeUndefined();
+		expect(state.blocked).toBe(0);
+	});
+
+	it("a wait retires the ledger, so a read cached before it can be asked again", () => {
+		const state = createLoopGuardState();
+		observeCall(call(GREP, "g1"), LOOP, state);
+		observeCall(call("ls -la target/", "x1"), LOOP, state);
+		observeCall(call(GREP, "g2"), LOOP, state);
+		observeCall(call("ls -la target/", "x2"), LOOP, state);
+		// The grep has spent its maxRepeats while nothing changed: the next asking is answered from the context.
+		expect(observeCall(call(GREP, "g3"), LOOP, state)?.result.block).toBe(true);
+		// The poll slept: whatever ran outside the gate may have written, so those cached answers are stale and the asking is fresh.
+		expect(observeCall(call("sleep 1; tail -2 build.log", "p1"), LOOP, state)).toBeUndefined();
+		expect(observeCall(call(GREP, "g4"), LOOP, state)).toBeUndefined();
 	});
 
 	it("one child's greps are not the session's", () => {
