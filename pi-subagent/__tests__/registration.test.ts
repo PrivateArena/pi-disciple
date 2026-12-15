@@ -370,6 +370,10 @@ describe("the delegation system prompt section", () => {
 		expect(text).toMatch(/sees none of this conversation/);
 		// The hand-off rule, without which every report path printed is a token bill the parent pays to ignore.
 		expect(text).toMatch(/report is a path, not a paragraph/);
+		// The long-brief rule, aimed at the failure this section can actually prevent: an inline brief is re-typed
+		// on every retry, and a malformed one comes back quoting itself.
+		expect(text).toMatch(/a brief you would not want to retype is a file/);
+		expect(text).toMatch(/\/tmp\/prompt-<topic>\.md/);
 		expect(text).toMatch(/review:.*\) — what an unnamed call gets/);
 		for (const name of ROLE_ORDER) expect(text).toContain(name);
 		expect(delegationSectionWords(text)).toBeLessThanOrEqual(DELEGATION_WORD_BUDGET);

@@ -98,7 +98,11 @@ const parameters = Type.Object({
 	// added. `execute` refuses a name no role answers to and lists the ones that do. Built-ins stay in the
 	// description, which is where a model actually looks — rendered from the table, never hand-written.
 	role: Type.Optional(Type.String({ description: declaration.roleParameterDescription })),
-	task: Type.String({ description: "Self-contained brief; the child sees no conversation history, so put every file path, symbol and constraint in the text" }),
+	// The long-brief rule is in the `task` description as well as in `<delegation>` because this is the field the
+	// model is looking at while it types the brief, and it is the last place that can say "do not send this much
+	// text" before the cost: an inline brief that the harness refuses for malformed JSON comes back quoting the
+	// whole thing, so the model pays to write it and again to read it (`delegation.ts` carries the reasoning).
+	task: Type.String({ description: "Self-contained brief; the child sees no conversation history, so put every file path, symbol and constraint in the text. A brief too long to retype belongs in a file: write it to /tmp/prompt-<topic>.md and name that path here" }),
 });
 
 /**

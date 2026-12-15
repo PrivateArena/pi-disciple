@@ -20,9 +20,13 @@ export const DELEGATION_SECTION = "delegation";
  * Rough ceiling for the section, asserted in tests: it is sent on every run that delegates. It was 260 up to the
  * hand-off line, which is the section's cheapest sentence — twenty-odd words per run against a report re-typed
  * into a `task` at parent output prices, every hop. The `cut` line joined it at 301 for the same arithmetic: one
- * delegation's whole report is on the other side of a parent that cannot tell an answer from half of one.
+ * delegation's whole report is on the other side of a parent that cannot tell an answer from half of one. The
+ * file-handoff line joined it at 339 — 38 words, the price of never re-typing a brief. Inline, a long brief is
+ * paid for at parent output prices on every retry, and a call the harness refuses for malformed JSON is paid for
+ * twice more: `pi-ai` answers it with `Received arguments:` and the model's own text whole, and that text IS the
+ * tool result. A path costs nothing to resend.
  */
-export const DELEGATION_WORD_BUDGET = 310;
+export const DELEGATION_WORD_BUDGET = 350;
 
 export interface DelegationPromptInput {
 	/** The role an unnamed call gets, from config, so the section never contradicts the tool. */
@@ -66,6 +70,10 @@ export function buildDelegationSection({ defaultRole, roles = ROLES, parallel }:
 		"Do not delegate a single read or edit you can do yourself, work the user asked to watch, or the answer you give the user.",
 		"To make a child useful:",
 		"- it sees none of this conversation, so put every path, symbol, command and constraint in `task`;",
+		// The long-brief rule. Inline, a brief is re-typed at parent output prices on every retry, and a call the
+		// harness refuses for malformed JSON is re-typed *and* read back: the error the model gets carries its own
+		// arguments whole. Handed over as a path, the same failure costs one short call.
+		"- a brief you would not want to retype is a file, not a string: write it to `/tmp/prompt-<topic>.md`, then make `task` say \"read /tmp/prompt-<topic>.md and follow it\" — reusable, editable, and a refused call costs a path;",
 		"- say what to report back: file:line, a verdict plus evidence, the exact changes made;",
 		// The hand-off rule, and the reason every run prints a report path: the alternative is the parent typing one
 		// child's words into the next child's task, which is parent output tokens per hop and a second, worse copy of
