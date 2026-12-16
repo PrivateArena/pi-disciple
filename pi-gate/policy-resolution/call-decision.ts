@@ -5,7 +5,7 @@
  * Types, the severity table and the surface taxonomy only — no matching, no loading, no evaluation.
  */
 
-import { type Action, type HardDenyRule, type PermissionEntry, type Scope } from "../config-contract/action-vocabulary.ts";
+import { type Action, type PermissionEntry, type Scope } from "../config-contract/action-vocabulary.ts";
 import { type GateConfig } from "../config-contract/gate-section.ts";
 import { type Facts } from "../inspect.ts";
 import { NETWORK_SURFACE } from "../network.ts";
@@ -22,12 +22,13 @@ export interface Policy {
 	invalidScopes: Scope[];
 	config: GateConfig;
 	/**
-	 * The `gate.hardDeny` rules of the files that were read — global, plus project when the cwd is
+	 * The `gate.deny` rules of the files that were read — global, plus project when the cwd is
 	 * trusted (plan step C2). Kept beside `rules` rather than mixed into them: these are not a layer of
 	 * the precedence ladder, they are the one thing above it, so they must never be reordered by scope,
-	 * overridden by a grant, or answered by a dialog click.
+	 * overridden by a grant, or answered by a dialog click. Same {@link Rule} shape as the ladder, because
+	 * the same matcher and the same advice field answer both.
 	 */
-	hardDeny: HardDenyRule[];
+	locked: Rule[];
 	/** `permission["*"]` when it is an action, else `ask` (least privilege). */
 	defaultAction: Action;
 	/** A config file could not be parsed: every `allow` escalates to `ask` (FM-9). */

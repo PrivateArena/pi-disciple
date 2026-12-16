@@ -123,7 +123,7 @@ export function parseLoopConfig(raw: unknown, where: string, errors: string[]): 
  * Fold the `gate.loop` blocks the policy read, lowest precedence first.
  *
  * Scalars are last-file-wins like every other gate key. The three *lists* are concatenated, like
- * `gate.hardDeny`: naming one more read-only command in a project file is an addition, and must not be
+ * `gate.deny`: naming one more read-only command in a project file is an addition, and must not be
  * able to delete what the global file declared — least-privilege in the safe direction (an extra read-only
  * name only widens what the guard may answer from the context, which is the one thing worth being careful
  * about, so it is the human's own file that can do it).

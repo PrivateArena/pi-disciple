@@ -5,7 +5,7 @@
  */
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { type Action, type GrantRule, type HardDenyRule, type PermissionEntry, SCOPE_PRECEDENCE, type Scope, isAction, isRuleOptions } from "../config-contract/action-vocabulary.ts";
+import { type Action, type GrantRule, type PermissionEntry, SCOPE_PRECEDENCE, type Scope, isAction, isRuleOptions } from "../config-contract/action-vocabulary.ts";
 import { DEFAULT_GATE_CONFIG, type GateConfig, type PartialGateConfig, flattenPermission, parseGateConfig } from "../config-contract/gate-section.ts";
 import { type GuardConfig, mergeGuardConfigs } from "../config-contract/guard-section.ts";
 import { type LoopConfig, mergeLoopConfigs } from "../config-contract/loop-section.ts";
@@ -50,7 +50,10 @@ function buildPolicy(o: {
 	const rules: Rule[] = [];
 	/** Surfaces a config file named, so the defaulted-in ones below do not duplicate or outrank them. */
 	const configuredSurfaces = new Set<string>();
-	const hardDeny: HardDenyRule[] = [];
+	/** The `gate.deny` entries of every file that was read, as rules: concatenated, never ordered (step C2). */
+	const locked: Rule[] = [];
+	/** The same entries in config shape, for `/gatec status`. */
+	const denyEntries: PermissionEntry[] = [];
 	/**
 	 * One `gate.guard` block per file that had one, lowest precedence first. Folded by
 	 * {@link mergeGuardConfigs}: scalars are last-file-wins like every other gate key, the rule lists are
@@ -79,9 +82,10 @@ function buildPolicy(o: {
 		rules.push(...parsed.entries.map(toRule(scope === "global" ? "global" : "project")));
 		if (scope === "global") globalConfig = { ...globalConfig, ...parsed.config };
 		rules.push(...parsed.grants.global.map(toRule("grants.global")));
-		// hardDeny is not a precedence layer, so it is *concatenated*, never ordered: an entry in either
+		// `gate.deny` is not a precedence layer, so it is *concatenated*, never ordered: an entry in either
 		// file blocks, and a project file may add to it but never remove a global one (plan step C2).
-		hardDeny.push(...parsed.hardDeny);
+		denyEntries.push(...parsed.deny);
+		locked.push(...parsed.deny.map(toRule(scope)));
 		if (parsed.config.guard) guardFiles.push(parsed.config.guard);
 		if (parsed.config.loop) loopFiles.push(parsed.config.loop);
 		if (parsed.grants.project.length) {
@@ -114,14 +118,15 @@ function buildPolicy(o: {
 	const builtinRules = globalConfig.permission === undefined
 		? flattenPermission(DEFAULT_GATE_CONFIG.permission).map(toRule("builtin"))
 		: fallbackRulesFor(permission, configuredSurfaces);
-	// A hardDeny whose `surface` names nothing is a dead rule that *looks* live — the one failure mode a
+	// A locked deny whose `surface` names nothing is a dead rule that *looks* live — the one failure mode a
 	// mode-proof deny must not have. The surface may legitimately be any tool name, so this can only be a
 	// warning rather than a rejection: naming it is what makes a typo visible in `/gatec status` instead of
-	// invisible in the one call it was written to stop.
-	for (const rule of hardDeny) {
-		const surface = rule.surface ?? "*";
-		if (surface === "*" || isLocationSurface(surface) || isNetworkSurface(surface) || surface in permission) continue;
-		errors.push(`gate.hardDeny names surface "${surface}", which no rule or known surface uses — it blocks nothing unless a tool is called exactly that`);
+	// invisible in the one call it was written to stop. "Known" is every surface ANY file named, plus the
+	// shipped map's, because a project may guard a tool the global file never mentioned.
+	for (const rule of locked) {
+		const surface = rule.surface;
+		if (surface === "*" || isLocationSurface(surface) || isNetworkSurface(surface) || surface in permission || surface in DEFAULT_GATE_CONFIG.permission || configuredSurfaces.has(surface)) continue;
+		errors.push(`gate.deny names surface "${surface}", which no rule or known surface uses — it blocks nothing unless a tool is called exactly that`);
 	}
 
 	return {
@@ -129,15 +134,15 @@ function buildPolicy(o: {
 		files,
 		errors,
 		invalidScopes,
-		hardDeny,
+		locked,
 		config: {
 			enabled: globalConfig.enabled ?? DEFAULT_GATE_CONFIG.enabled,
 			reviewLog: globalConfig.reviewLog ?? DEFAULT_GATE_CONFIG.reviewLog,
 			promptTimeoutMs: globalConfig.promptTimeoutMs ?? DEFAULT_GATE_CONFIG.promptTimeoutMs,
 			permission,
-			// The parsed entries, not `globalConfig.hardDeny`: a project file may add one (it is only ever
+			// The parsed entries, not `globalConfig.deny`: a project file may add one (it is only ever
 			// read when the cwd is trusted), and the effective list is what `/gatec status` has to show.
-			hardDeny,
+			deny: denyEntries,
 			guard: mergeGuardConfigs(guardFiles),
 			loop: mergeLoopConfigs(loopFiles),
 		},
@@ -197,7 +202,7 @@ function toRule(scope: Scope) {
 	});
 }
 
-/** Precedence order: earlier scopes first, so "last match wins" resolves towards the human. */
+/** Precedence order: earlier scopes first, so a later layer wins only between equally specific rules. */
 function orderRules(rules: Rule[]): Rule[] {
 	return [...rules].sort((a, b) => SCOPE_PRECEDENCE.indexOf(a.scope) - SCOPE_PRECEDENCE.indexOf(b.scope));
 }

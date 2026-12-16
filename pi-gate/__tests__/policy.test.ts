@@ -5,7 +5,7 @@ import {
 	evaluate,
 	isFullyDenied,
 	loadPolicy,
-	matchHardDeny,
+	matchLockedRule,
 	type Policy,
 	recomputeActive,
 	resolveConfigPaths,
@@ -46,6 +46,64 @@ describe("layering and precedence", () => {
 		expect(actionOf(policy, cwd, "bash", { command: "git push origin main" })).toBe("deny");
 		expect(actionOf(policy, cwd, "bash", { command: "git status" })).toBe("allow");
 		expect(actionOf(policy, cwd, "bash", { command: "rm x" })).toBe("ask");
+	});
+
+	// The hole the ladder now closes: a click-written grant used to out-vote any deny written under it, so a
+	// scoped deny lasted until the first "Allow for this project" on the command it was guarding.
+	it("will not let a broader grant release a deny", () => {
+		const { policy, cwd } = setup({ "*": "ask", bash: { "*": "ask", "find / *": "deny" } });
+		expect(actionOf(withSessionGrants(policy, [{ surface: "bash", pattern: "find *", action: "allow" }]), cwd, "bash", { command: "find / -name x" })).toBe("deny");
+		expect(actionOf(withSessionGrants(policy, [{ surface: "bash", pattern: "*", action: "allow" }]), cwd, "bash", { command: "find / -name x" })).toBe("deny");
+	});
+
+	it("still lets a grant name the call the deny only described", () => {
+		const { policy, cwd } = setup({ "*": "ask", bash: { "*": "ask", "find /home/*": "deny" } });
+		const command = (p: Policy, command: string) => evaluate(extract("bash", { command }, cwd, { callId: "t" }), p).stages.find((stage) => stage.stage === "command")?.action;
+		// An exact command is the strongest exception there is, and a longer spelled-out head is the next one.
+		expect(command(withSessionGrants(policy, [{ surface: "bash", pattern: "find /home/me/proj/x -name y", action: "allow" }]), "find /home/me/proj/x -name y")).toBe("allow");
+		expect(command(withSessionGrants(policy, [{ surface: "bash", pattern: "find /home/me/proj/*", action: "allow" }]), "find /home/me/proj/a -name y")).toBe("allow");
+		expect(command(withSessionGrants(policy, [{ surface: "bash", pattern: "find /home/*", action: "allow" }]), "find /home/me/proj/a -name y")).toBe("deny");
+	});
+
+	// A leading-wildcard rule (`*.env`, `*id_rsa*`, `re:.*secret.*`) says nothing about its head, which does
+	// NOT make it weaker than an anchored rule: the two describe different shapes and no character count may
+	// say one is the exception to the other.
+	it("never ranks a secret deny below an anchored allow", () => {
+		const { policy, cwd } = setup({ "*": "allow", path: { "/repo/**": "allow" }, bash: { "cat *": "allow" } }, { path: { "*.env": "deny" }, bash: { "re:.*secret.*": "deny" } });
+		expect(actionOf(policy, cwd, "read", { path: "/repo/.env" })).toBe("deny");
+		expect(actionOf(policy, cwd, "bash", { command: "cat secrets/notes.txt" })).toBe("deny");
+		// And the other way round, where the older code let the project's broad allow swallow the deny.
+		const written = setup({ "*": "allow", path: { "*.env": "deny" } }, { path: { "/repo/**": "allow" } });
+		expect(actionOf(written.policy, written.cwd, "read", { path: "/repo/.env" })).toBe("deny");
+	});
+
+	it("keeps file order as the exception mechanism inside one layer", () => {
+		const { policy, cwd } = setup({ "*": "ask", bash: { "git *": "deny", "git status": "allow" } });
+		expect(actionOf(policy, cwd, "bash", { command: "git status" })).toBe("allow");
+		expect(actionOf(policy, cwd, "bash", { command: "git push" })).toBe("deny");
+	});
+
+	it("lets a grant close the ask that offered it", () => {
+		// The dialog offers the head-plus-star pattern, which names LESS than the rule that asked: an `ask`
+		// is not protected, or clicking "Allow for this session" would leave the same dialog on the next call.
+		const { policy, cwd } = setup({ "*": "ask", bash: { "*": "ask", "find / *": "ask" } });
+		const granted = withSessionGrants(policy, [{ surface: "bash", pattern: "find *", action: "allow" }]);
+		expect(evaluate(extract("bash", { command: "find / -name x" }, cwd, { callId: "t" }), granted).stages.find((stage) => stage.stage === "command")?.action).toBe("allow");
+	});
+
+	it("lets a click that names the whole command release a deny that named less", () => {
+		const { policy, cwd } = setup({ "*": "ask", bash: { "*": "ask", "find / *": "deny" } });
+		const exact = withSessionGrants(policy, [{ surface: "bash", pattern: "find / -name x", action: "allow" }]);
+		// The command question is closed; the location question (`/` is outside the workspace) is not.
+		expect(evaluate(extract("bash", { command: "find / -name x" }, cwd, { callId: "t" }), exact).stages.find((stage) => stage.stage === "command")?.action).toBe("allow");
+		expect(actionOf(exact, cwd, "bash", { command: "find / -name x" })).toBe("ask");
+	});
+
+	it("lets a narrow allow live inside a broad deny, in the file that wrote the deny", () => {
+		const { policy, cwd } = setup({ "*": "allow", bash: { "*": "allow", "find / *": "deny", "find /home/me/proj/*": "allow" } });
+		const command = (command: string) => evaluate(extract("bash", { command }, cwd, { callId: "t" }), policy).stages.find((stage) => stage.stage === "command")?.action;
+		expect(command("find /home/me/proj/src -name x")).toBe("allow");
+		expect(command("find / -name x")).toBe("deny");
 	});
 
 	it("lets a project allow override a global ask", () => {
@@ -366,6 +424,36 @@ describe("shipped defaults inside the workspace", () => {
 		expect(actionOf(policy, cwd, "edit", { path: `${cwd}/.git/hooks/pre-commit` })).toBe("ask");
 		expect(actionOf(policy, cwd, "edit", { path: `${cwd}/../else/file.ts` })).toBe("ask");
 	});
+
+	// The shipped scan guard: a rule about the ROOT and a rule about HOME, each with its own line.
+	it("denies a scan rooted at the filesystem root or at home", () => {
+		fixture = makeFixture();
+		clearPolicyCache();
+		const policy = loadPolicy(fixture.cwd, true, fixture.agentDir);
+		const cwd = fixture.cwd;
+		const slash = String.fromCharCode(47);
+		const tilde = String.fromCharCode(126);
+		const dollar = String.fromCharCode(36);
+		const deny = (command: string) => expect(actionOf(policy, cwd, "bash", { command })).toBe("deny");
+		const free = (command: string) => expect(["ask", "allow"]).toContain(actionOf(policy, cwd, "bash", { command }));
+
+		deny(`find ${slash} -name update.js`);
+		deny(`cd ${slash} && find . -name x.js`);
+		deny(`du -sh ${slash}* 2>${slash}dev${slash}null | sort -h | tail`);
+		deny(`find ${tilde} -name x`);
+		deny(`find ${dollar}HOME -name x`);
+		deny(`grep -rl coding ${tilde}`);
+		deny(`rg coding ${tilde}`);
+		deny(`ls ${tilde}/ -a`);
+
+		// Ordinary work, and the two shapes the guard deliberately leaves alone.
+		free(`grep -rn TODO src${slash}`);
+		free(`find src -name "*.ts" -not -path ${String.fromCharCode(39)}*/node_modules/*${String.fromCharCode(39)}`);
+		free(`tr ${String.fromCharCode(39)}${slash}${String.fromCharCode(39)} ${String.fromCharCode(39)}|${String.fromCharCode(39)} < list.txt`);
+		free(`grep -rn ${String.fromCharCode(39)}a ~ b${String.fromCharCode(39)} src${slash}`);
+		// A directory INSIDE home is not a scan of home; the outside-workspace floor still asks.
+		free(`find ${tilde}/projects/site -name x -not -path ${String.fromCharCode(39)}*/node_modules/*${String.fromCharCode(39)}`);
+	});
 });
 
 describe("the network surface", () => {
@@ -433,31 +521,41 @@ describe("the network surface", () => {
 	});
 });
 
-describe("hardDeny rules reach the matcher", () => {
+describe("a gate.deny entry reaches the matcher", () => {
 	it("checks every surface, host and path spelling of a call", () => {
 		fixture = makeFixture();
 		writeGlobalConfig(fixture, {
 			gate: {
 				enabled: true,
 				permission: { "*": "allow", path: { "*": "allow" }, bash: { "*": "allow" } },
-				hardDeny: [{ pattern: "oss.aliyuncs.com" }],
+				deny: [{ pattern: "oss.aliyuncs.com" }],
 			},
 		});
 		clearPolicyCache();
 		const policy = loadPolicy(fixture.cwd, true, fixture.agentDir);
-		expect(policy.hardDeny).toEqual([{ surface: "*", pattern: "oss.aliyuncs.com" }]);
+		expect(policy.locked).toEqual([{ surface: "*", pattern: "oss.aliyuncs.com", action: "deny", scope: "global", origin: "policy" }]);
 		const facts = extract("bash", { command: "curl https://oss.aliyuncs.com/x" }, policy.cwd, { callId: "t" });
-		expect(matchHardDeny(facts, policy)?.value).toBe("oss.aliyuncs.com");
+		expect(matchLockedRule(facts, policy)?.value).toBe("oss.aliyuncs.com");
 	});
 
 	it("a project file can add one, and only a trusted cwd reads it", () => {
 		fixture = makeFixture();
 		writeGlobalConfig(fixture, gateDoc({ "*": "allow" }));
-		writeProjectConfig(fixture, { gate: { enabled: true, permission: { "*": "allow" }, hardDeny: [{ pattern: "evil.test" }] } });
+		writeProjectConfig(fixture, { gate: { enabled: true, permission: { "*": "allow" }, deny: [{ pattern: "evil.test" }] } });
 		clearPolicyCache();
-		expect(loadPolicy(fixture.cwd, true, fixture.agentDir).hardDeny.map((r) => r.pattern)).toEqual(["evil.test"]);
+		expect(loadPolicy(fixture.cwd, true, fixture.agentDir).locked.map((r) => r.pattern)).toEqual(["evil.test"]);
 		clearPolicyCache();
-		expect(loadPolicy(fixture.cwd, false, fixture.agentDir).hardDeny).toEqual([]);
+		expect(loadPolicy(fixture.cwd, false, fixture.agentDir).locked).toEqual([]);
+	});
+
+	// Concatenated, never layered: the ladder can be re-decided by a later file, and a guard that a
+	// checked-out project file could switch off is a guard the repository the agent is standing in owns.
+	it("is concatenated, so a project file can add an entry but never delete a global one", () => {
+		fixture = makeFixture();
+		writeGlobalConfig(fixture, { gate: { enabled: true, permission: { "*": "allow" }, deny: [{ pattern: "global.test" }] } });
+		writeProjectConfig(fixture, { gate: { enabled: true, permission: { "*": "allow" }, deny: [{ pattern: "project.test" }] } });
+		clearPolicyCache();
+		expect(loadPolicy(fixture.cwd, true, fixture.agentDir).locked.map((rule) => rule.pattern)).toEqual(["global.test", "project.test"]);
 	});
 });
 
@@ -486,24 +584,24 @@ describe("a wildcard argument is a statement about its directory", () => {
 	});
 });
 
-describe("a hardDeny that names an unknown surface is visible, not silent", () => {
-	function withHardDeny(hardDeny: unknown, permission: unknown = { "*": "allow" }) {
+describe("a gate.deny entry that names an unknown surface is visible, not silent", () => {
+	function withDeny(deny: unknown, permission: unknown = { "*": "allow" }) {
 		fixture = makeFixture();
-		writeGlobalConfig(fixture, { gate: { ...gateDoc(permission).gate, hardDeny } });
+		writeGlobalConfig(fixture, { gate: { ...gateDoc(permission).gate, deny } });
 		clearPolicyCache();
 		return loadPolicy(fixture.cwd, true, fixture.agentDir);
 	}
 
 	it("warns when the surface matches nothing the gate knows", () => {
-		const policy = withHardDeny([{ surface: "netowrk", pattern: "aliyuncs.com" }]);
+		const policy = withDeny([{ surface: "netowrk", pattern: "aliyuncs.com" }]);
 		expect(policy.errors.join(" ")).toContain("netowrk");
 	});
 
 	it("stays quiet for the cross-cutting surfaces, the tool wildcard and a real tool name", () => {
-		expect(withHardDeny([{ surface: "path", pattern: "*/secrets/*" }]).errors.join(" ")).not.toContain("hardDeny");
-		expect(withHardDeny([{ surface: "network", pattern: "aliyuncs.com" }]).errors.join(" ")).not.toContain("hardDeny");
-		expect(withHardDeny([{ pattern: "aliyuncs.com" }]).errors.join(" ")).not.toContain("hardDeny");
-		const withTool = withHardDeny([{ surface: "webfetch", pattern: "aliyuncs.com" }], { "*": "allow", webfetch: "ask" });
-		expect(withTool.errors.join(" ")).not.toContain("hardDeny");
+		expect(withDeny([{ surface: "path", pattern: "*/secrets/*" }]).errors.join(" ")).not.toContain("names surface");
+		expect(withDeny([{ surface: "network", pattern: "aliyuncs.com" }]).errors.join(" ")).not.toContain("names surface");
+		expect(withDeny([{ pattern: "aliyuncs.com" }]).errors.join(" ")).not.toContain("names surface");
+		const withTool = withDeny([{ surface: "webfetch", pattern: "aliyuncs.com" }], { "*": "allow", webfetch: "ask" });
+		expect(withTool.errors.join(" ")).not.toContain("names surface");
 	});
 });

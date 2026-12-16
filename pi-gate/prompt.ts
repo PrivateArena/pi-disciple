@@ -109,21 +109,21 @@ export interface AskResult {
  * dialog is not going to re-approve the call either way. The fix belongs to the human, and `no_ui` is
  * the only case where the model is the one who can carry it out (FM-12).
  */
-export function blockReason(decision: Decision, kind: "policy_deny" | "hard_deny" | "user_abort" | "no_ui", instruction?: string): string {
+export function blockReason(decision: Decision, kind: "policy_deny" | "locked" | "user_abort" | "no_ui", instruction?: string): string {
 	const { facts, matched } = decision;
 	if (kind === "user_abort") {
 		return instruction
 			? `Blocked by user with note: ${instruction}`
 			: `Blocked by user: ${codeSpan(displaySnippet(facts.preview))}`;
 	}
-	// A hardDeny is not a policy default and not something the model can talk its way through: it names
-	// the pattern and the human's reason, because the only useful answer to "why was this blocked" is the
+	// A locked deny is not a policy default and not something the model can talk its way through: it names
+	// the pattern and the human's sentence, because the only useful answer to "why was this blocked" is the
 	// sentence the person who blocked it wrote.
-	if (kind === "hard_deny") {
-		// The cause line comes fully composed from `hardDenyCause`, with the author's own sentence first:
+	if (kind === "locked") {
+		// The cause line comes fully composed from `lockedCause`, with the author's own sentence first:
 		// this layer does not know which fact tripped, and a reason written by a human should not be
 		// buried under a generic opener the model cannot act on.
-		return instruction ?? `Blocked by a hardDeny rule: ${codeSpan(displaySnippet(facts.preview))} matches a deny that allow-everything cannot override.`;
+		return instruction ?? `Blocked by a gate deny rule: ${codeSpan(displaySnippet(facts.preview))} matches a deny that allow-everything cannot override.`;
 	}
 	if (kind === "no_ui") {
 		const offers = neededOffers(decision);

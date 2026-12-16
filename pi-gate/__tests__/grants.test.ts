@@ -87,6 +87,31 @@ describe("persisted grants", () => {
 		expect(doc.gate.permission).toEqual({ bash: { "*": "ask" } });
 	});
 
+	// The grant writer rewrites the whole array, so a form it cannot read is a rule it deletes: this one
+	// carries its own advice, which is how you warn about a command you already allow.
+	it("keeps a hand-written grant that carries its advice in the object form", async () => {
+		fixture = makeFixture();
+		writeGlobalConfig(fixture, {
+			gate: { permission: { bash: { "*": "ask" } }, grants: { global: [{ surface: "bash", pattern: "grep *", action: { action: "allow", message: "Exclude node_modules from a repo-wide grep." } }], project: [] } },
+		});
+		await appendPersisted(offer("git status"), "global", fixture.cwd);
+		const doc = readJson(persistedFile("global", fixture.cwd)) as { gate: { grants: { global: unknown[] } } };
+		expect(doc.gate.grants.global).toHaveLength(2);
+		clearPolicyCache();
+		const policy = loadPolicy(fixture.cwd, true, fixture.agentDir);
+		expect(policy.errors).toEqual([]);
+		expect(policy.rules.find((rule) => rule.pattern === "grep *")?.message).toBe("Exclude node_modules from a repo-wide grep.");
+	});
+
+	describe("the surface a gate.deny entry names", () => {
+		it("is not a warning when the shipped map already knows it", () => {
+			fixture = makeFixture();
+			writeGlobalConfig(fixture, { gate: { permission: { "*": "allow" }, deny: [{ surface: "bash", pattern: "sudo *" }] } });
+			clearPolicyCache();
+			expect(loadPolicy(fixture.cwd, true, fixture.agentDir).errors.join(" ")).not.toContain("names surface");
+		});
+	});
+
 	it("keeps the file valid and re-readable by the policy loader", async () => {
 		fixture = makeFixture();
 		writeGlobalConfig(fixture, gateDoc({ bash: { "*": "ask" } }));

@@ -6,7 +6,8 @@
  * re-read-then-merge and a temp-file rename, so two `pi` processes cannot lose writes (FM-9).
  */
 
-import { isAction, isRecord, type Action, type GrantRule } from "./config-contract/action-vocabulary.ts";
+import { isRecord, type Action, type GrantRule } from "./config-contract/action-vocabulary.ts";
+import { parsePermissionValue } from "./config-contract/gate-section.ts";
 import { rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { mkdirSync } from "node:fs";
@@ -175,8 +176,12 @@ function normaliseGrants(value: unknown): GrantRule[] {
 	for (const item of value) {
 		const record = asRecord(item);
 		if (typeof record.surface !== "string" || typeof record.pattern !== "string") continue;
-		if (!isAction(record.action)) continue;
-		out.push({ surface: record.surface, pattern: record.pattern, action: record.action });
+		// A grant may be the `{ "action": "allow", "message": "…" }` object form, which is also how a hand-
+		// written grant carries its own advice. A writer that only understands the bare word would delete a
+		// human's rule the next time a click appends one beside it.
+		const parsed = parsePermissionValue(record.action, "gate.grants", []);
+		if (parsed === undefined) continue;
+		out.push({ surface: record.surface, pattern: record.pattern, ...parsed });
 	}
 	return out;
 }

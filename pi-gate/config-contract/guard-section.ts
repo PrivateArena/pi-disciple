@@ -57,7 +57,7 @@ export interface GuardConfig {
 	scanTailChars: number;
 	/** Built-in rule ids to switch off, e.g. `["tool-name-tag"]` when the task is about XML tool syntax. */
 	disableRules: string[];
-	/** Extra detectors, same shape as `hardDeny`: concatenated across config files, never ordered. */
+	/** Extra detectors, same shape as `gate.deny`: concatenated across config files, never ordered. */
 	rules: GuardRuleConfig[];
 	/** Text these patterns match is *about* tool calls, not leaking one: the guard stays out. */
 	allowPatterns: string[];
@@ -196,7 +196,7 @@ export function parseGuardConfig(raw: unknown, where: string, errors: string[]):
  * Fold the `gate.guard` blocks the policy read, lowest precedence first, into the one config the guard runs.
  *
  * A written scalar is replaced by the later file that wrote one — the same rule as `gate.enabled`. The three
- * *lists* are concatenated, like `gate.hardDeny`: an extra detector or a veto is an addition, and a project
+ * *lists* are concatenated, like `gate.deny`: an extra detector or a veto is an addition, and a project
  * file must not be able to delete a rule the global file added.
  */
 export function mergeGuardConfigs(files: readonly (Partial<GuardConfig> | undefined)[]): GuardConfig {

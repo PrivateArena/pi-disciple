@@ -4,7 +4,10 @@
  * Three separate rules, never conflated:
  *  1. **within one fact** — rules of all layers concatenate in precedence order
  *     `builtin → global.permission → project.permission → grants.global → grants.project →
- *     grants.session` and the last matching pattern wins;
+ *     grants.session`, and the LAST one that matches wins; that is what lets a project override a global
+ *     default and an exception sit under the rule it excepts
+ *     (`"*.env.example": "allow"` under `"*.env.*": "deny"`). One exception: across LAYERS a rule cannot
+ *     release a `deny` unless it refines it ({@link refines}) — see `surface-matching.ts::matchRule`;
  *  2. **within one question** ({@link Stage}) — facts that name the *same thing* are judged once, by the
  *     most specific rule about them, most restrictive among those;
  *  3. **across the questions of one call** — `command` (what it does), `location` (where it goes) and
@@ -15,11 +18,11 @@
 
 /**
  * The facade over the `policy-resolution/` package: every symbol this module used to declare is still
- * reachable from here, including the re-exports it already served (`GrantRule`, `HardDenyRule`,
+ * reachable from here, including the re-exports it already served (`GrantRule`, `PermissionEntry`,
  * `NETWORK_SURFACE`, `mostRestrictive`, `severity`). Nothing under `policy-resolution/` imports this file.
  */
 
-export type { GrantRule, HardDenyRule } from "./config-contract/action-vocabulary.ts";
+export type { GrantRule, PermissionEntry } from "./config-contract/action-vocabulary.ts";
 export { NETWORK_SURFACE } from "./network.ts";
 export { mostRestrictive } from "./config-contract/action-vocabulary.ts";
 export { severityOf as severity } from "./policy-resolution/fact-evaluation.ts";

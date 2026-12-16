@@ -1,6 +1,6 @@
 /**
  * The `gate` section: `GateConfig`, its shipped default, and the tolerant parsers for `gate.permission`,
- * `gate.hardDeny` and `gate.grants` (plan step 2, split out of `schema.ts`).
+ * `gate.deny` and `gate.grants` (plan step 2, split out of `schema.ts`).
  */
 
 import { checkedPattern, readBoolean, readNumber, trimmed } from "./tolerant-parse.ts";
@@ -11,7 +11,6 @@ import {
 	isRuleOptions,
 	type Action,
 	type GrantRule,
-	type HardDenyRule,
 	type PermissionEntry,
 	type PermissionRuleOptions,
 	type PermissionValue,
@@ -26,13 +25,23 @@ export interface GateConfig {
 	promptTimeoutMs: number;
 	/** `"read": "allow"` for a class-wide action, or a `{ pattern: action | { action, message } }` map. */
 	permission: Record<string, Action | Record<string, PermissionValue>>;
-	/** Deny rules above the mode and above any matching allow. Config-only; the dialog never writes them. */
-	hardDeny: HardDenyRule[];
+	/**
+	 * The locked list (plan step C): a deny evaluated above the whole ladder. Config-only; the dialog never
+	 * writes it, it is concatenated across files, and it survives "allow everything".
+	 */
+	deny: PermissionEntry[];
 	/** The output guard (`guard.ts`): a tool call that arrived as text and would have ended the run. */
 	guard: GuardConfig;
 	/** The loop guard (`loop-guard/`): a call the context has already answered. */
 	loop: LoopConfig;
 }
+
+/**
+ * The two lines the shipped scan denies carry. Kept short because the model reads one on every blocked
+ * call, and every token it reads is paid again on every later turn of the session.
+ */
+const SCAN_ROOT = "Too broad: the whole filesystem. Name a workspace directory.";
+const SCAN_HOME = "Too broad: all of home. Name a directory inside the project.";
 
 /** Matches the shipped default config block in the plan (step 17). */
 export const DEFAULT_GATE_CONFIG: GateConfig = {
@@ -57,14 +66,29 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 			"*.pem": "deny",
 			"*.key": "deny",
 			"*id_rsa*": "deny",
+			// The filesystem root, whoever names it: `find /`, `cd /` and then `find .`, `du -sh /*`. A rule
+			// about the LOCATION reaches every command, which no command glob can do.
+			"/": { action: "deny", message: SCAN_ROOT },
+			// Home spelled as a directory (`~/…`); the bare `~` argument is the bash rules below.
+			"~": { action: "deny", message: SCAN_HOME },
 		},
 		external_directory: "ask",
-		bash: { "*": "ask" },
+		bash: {
+			"*": "ask",
+			"find / *": { action: "deny", message: SCAN_ROOT },
+			"find ~ *": { action: "deny", message: SCAN_HOME },
+			"find $HOME *": { action: "deny", message: SCAN_HOME },
+			"grep * ~": { action: "deny", message: SCAN_HOME },
+			"grep * $HOME": { action: "deny", message: SCAN_HOME },
+			"rg * ~": { action: "deny", message: SCAN_HOME },
+			"rg * $HOME": { action: "deny", message: SCAN_HOME },
+		},
 		/**
 		 * The egress surface (plan step B4): one fact per host a call can reach, allow-by-default so no
 		 * existing user is suddenly prompted. Flipping `"*"` to `"ask"` is how you get a prompt for every
 		 * host a call touches; a scoped pattern (`"aliyuncs.com": "deny"`) is the targeted form, and
-		 * `gate.hardDeny` is the **mode-proof** one — it still blocks with "allow everything" turned on.
+		 *
+		 * `gate.deny` is the **mode-proof** one — it still blocks with "allow everything" turned on.
 		 *
 		 * A surface a config file does not name inherits this default action (`policy.ts::absorb`), which is
 		 * what keeps a years-old config from silently acquiring a new prompt — and what makes the *absence* of
@@ -80,7 +104,7 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 	 * `config.json` (repo root) and is **config-only** — the dialog never writes it, and neither does
 	 * `grants.ts` — because a rule that blocks past "allow everything" has to be human-authored.
 	 */
-	hardDeny: [],
+	deny: [],
 	guard: DEFAULT_GUARD_CONFIG,
 	loop: DEFAULT_LOOP_CONFIG,
 };
@@ -145,7 +169,7 @@ export interface ParsedGateConfig {
 	config: PartialGateConfig;
 	entries: PermissionEntry[];
 	grants: { global: GrantRule[]; project: GrantRule[] };
-	hardDeny: HardDenyRule[];
+	deny: PermissionEntry[];
 	errors: string[];
 }
 
@@ -158,12 +182,12 @@ export function parseGateConfig(raw: unknown, where: string): ParsedGateConfig {
 	const config: PartialGateConfig = {};
 	const grants: ParsedGateConfig["grants"] = { global: [], project: [] };
 
-	if (raw === undefined || raw === null) return { config, entries: [], grants, hardDeny: [], errors };
+	if (raw === undefined || raw === null) return { config, entries: [], grants, deny: [], errors };
 	const wrapped = isRecord(raw) && "gate" in raw ? raw.gate : raw;
-	if (wrapped === undefined || wrapped === null) return { config, entries: [], grants, hardDeny: [], errors };
+	if (wrapped === undefined || wrapped === null) return { config, entries: [], grants, deny: [], errors };
 	if (typeof wrapped !== "object" || Array.isArray(wrapped)) {
 		errors.push(`${where}: "gate" must be an object`);
-		return { config, entries: [], grants, hardDeny: [], errors };
+		return { config, entries: [], grants, deny: [], errors };
 	}
 
 	const doc = wrapped as Record<string, unknown>;
@@ -212,51 +236,56 @@ export function parseGateConfig(raw: unknown, where: string): ParsedGateConfig {
 		}
 	}
 
-	const hardDeny = doc.hardDeny === undefined ? [] : parseHardDenyList(doc.hardDeny, `${where}: gate.hardDeny`, errors);
-	if (doc.hardDeny !== undefined) config.hardDeny = hardDeny;
+	const deny: PermissionEntry[] = [];
+	if (doc.deny !== undefined) deny.push(...parseDenyList(doc.deny, `${where}: gate.deny`, errors));
+	// `gate.hardDeny` was this same list under its old name. Both are read, and the file is told once:
+	// a guard that silently stopped blocking because a key was renamed is the worst possible failure.
+	if (doc.hardDeny !== undefined) {
+		deny.push(...parseDenyList(doc.hardDeny, `${where}: gate.hardDeny`, errors));
+		errors.push(`${where}: gate.hardDeny is now gate.deny — its ${Array.isArray(doc.hardDeny) ? doc.hardDeny.length : "all"} entries still load, rename the key`);
+	}
+	if (deny.length > 0) config.deny = deny;
 	if (doc.guard !== undefined) config.guard = parseGuardConfig(doc.guard, `${where}: gate.guard`, errors);
 	if (doc.loop !== undefined) config.loop = parseLoopConfig(doc.loop, `${where}: gate.loop`, errors);
 
-	return { config, entries, grants, hardDeny, errors };
+	return { config, entries, grants, deny, errors };
 }
 
 /**
- * Parse one `gate.hardDeny` array — same style as {@link parseGrantList}: a bad entry costs only itself.
+ * Parse one `gate.deny` array — same style as {@link parseGrantList}: a bad entry costs only itself.
  *
- * There is no `action` to validate because there is only one action here. An entry that names no
- * surface is kept as `"*"`: "never let this host through" is the sentence a human actually writes.
+ * There is no `action` to validate because there is only one action here, and the absence of a knob is
+ * what makes an entry un-coercible by a dialog click. An entry that names no surface is kept as `"*"`:
+ * "never let this host through" is the sentence a human actually writes, and a surface-less entry is
+ * probed against every fact, path spelling and host the call names. A bare string is the shorthand for
+ * exactly that: `"deny": ["169.254.169.254"]`.
  */
-export function parseHardDenyList(raw: unknown, where: string, errors: string[]): HardDenyRule[] {
+export function parseDenyList(raw: unknown, where: string, errors: string[]): PermissionEntry[] {
 	if (!Array.isArray(raw)) {
 		errors.push(`${where} must be an array, ignored`);
 		return [];
 	}
-	const out: HardDenyRule[] = [];
+	const out: PermissionEntry[] = [];
 	raw.forEach((item, i) => {
-		if (!isRecord(item) || typeof item.pattern !== "string" || !item.pattern.trim()) {
-			errors.push(`${where}[${i}] must be {surface?, pattern, reason?} with a non-empty pattern, ignored`);
+		const entry = isRecord(item) ? item : typeof item === "string" ? { pattern: item } : undefined;
+		if (entry === undefined || typeof entry.pattern !== "string" || !entry.pattern.trim()) {
+			errors.push(`${where}[${i}] must be a pattern, or {surface?, pattern, message?}, ignored`);
 			return;
 		}
-		if (item.surface !== undefined && typeof item.surface !== "string") {
+		if (entry.surface !== undefined && typeof entry.surface !== "string") {
 			errors.push(`${where}[${i}].surface must be a surface name, ignored`);
 			return;
 		}
-		if (item.reason !== undefined && typeof item.reason !== "string") {
-			errors.push(`${where}[${i}].reason must be a string, ignored`);
-			return;
+		if (entry.action !== undefined) {
+			errors.push(`${where}[${i}].action is ignored: every gate.deny entry is a deny — write it under gate.permission for "ask"`);
 		}
-		if (item.message !== undefined && typeof item.message !== "string") {
-			errors.push(`${where}[${i}].message must be a string, ignored`);
-			return;
-		}
-		if (checkedPattern(item.pattern, `${where}[${i}].pattern`, errors) === undefined) return;
-		// `message` is the permission-rule spelling of the same advice, and a typo here would otherwise
-		// leave a rule that blocks in silence.
-		const reason = trimmed(item.reason) ?? trimmed(item.message);
+		if (checkedPattern(entry.pattern, `${where}[${i}].pattern`, errors) === undefined) return;
+		const message = readAdvice(entry, `${where}[${i}]`, errors);
 		out.push({
-			surface: trimmed(item.surface) ?? "*",
-			pattern: item.pattern,
-			...(reason !== undefined ? { reason } : {}),
+			surface: trimmed(entry.surface) ?? "*",
+			pattern: entry.pattern,
+			action: "deny",
+			...(message === undefined ? {} : { message }),
 		});
 	});
 	return out;
@@ -280,7 +309,10 @@ function parseGrantList(raw: unknown, where: string, errors: string[]): GrantRul
 			errors.push(`${where}[${i}].action must be "allow"|"ask"|"deny" or { "action": …, "message": … }, ignored`);
 			return;
 		}
-		out.push({ surface: item.surface, pattern: item.pattern, ...parsed });
+		// The writer keeps the advice as a sibling key, so a grant round-trips through a click without
+		// losing it; the nested `{ action: { action, message } }` form is how a human writes one by hand.
+		const message = parsed.message ?? trimmed(item.message);
+		out.push({ surface: item.surface, pattern: item.pattern, action: parsed.action, ...(message === undefined ? {} : { message }) });
 	});
 	return out;
 }

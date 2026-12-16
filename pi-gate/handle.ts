@@ -17,13 +17,12 @@ import {
 	ALLOW_ALL_WINDOW_MINUTES,
 	ALLOW_ALL_WINDOW_MS,
 	allowAllActive,
-	matchHardDeny,
+	matchLockedRule,
 	type AllowAll,
 } from "./policy-resolution/override-mode.ts";
 import { evaluate } from "./policy-resolution/fact-evaluation.ts";
 import { withSessionGrants } from "./policy-resolution/policy-loading.ts";
-import type { Decision, Policy, Stage, StageDecision } from "./policy-resolution/call-decision.ts";
-import type { HardDenyRule } from "./config-contract/action-vocabulary.ts";
+import type { Decision, Policy, Rule, Stage, StageDecision } from "./policy-resolution/call-decision.ts";
 import { appendPersisted, appendSession, toGrantRules, type PersistedScope, type WriteResult } from "./grants.ts";
 import { ask, blockReason, type AskResult } from "./prompt.ts";
 import { defaultLogPath, redact, reviewLog } from "./log.ts";
@@ -182,14 +181,14 @@ export async function handleToolCall(
 
 		// **The axiom:** an explicit deny a human wrote outranks both a matching allow rule and the
 		// allow-everything mode. That is why this check sits *above* the allow early-return and above
-		// `allowAllActive`, and not inside `evaluate` — a hardDeny is not a layer of the precedence ladder,
+		// `allowAllActive`, and not inside `evaluate` — a locked deny is not a layer of the precedence ladder,
 		// it is the thing above it, so no rule can be ordered past it and no switch can silence it. It is
-		// also why the mode's own documentation now reads "only a `deny` rule still blocks": a `gate.hardDeny`
+		// also why the mode's own documentation now reads "only a `deny` rule still blocks": a `gate.deny`
 		// entry is such a rule, and the dialog can never write one.
-		const denied = matchHardDeny(facts, policy);
+		const denied = matchLockedRule(facts, policy);
 		if (denied) {
-			await logit(appendLog, logPath, policy, decision, "hard_deny", sub);
-			return { block: true, reason: blockReason(decision, "hard_deny", hardDenyCause(denied.rule, denied.value)) };
+			await logit(appendLog, logPath, policy, decision, "locked", sub);
+			return { block: true, reason: blockReason(decision, "locked", lockedCause(denied.rule, denied.value)) };
 		}
 
 		if (decision.action === "allow") {
@@ -315,17 +314,17 @@ export function setAllowAll(state: GateState, allowAll: AllowAll): void {
 }
 
 /**
- * The `hard_deny` cause text: the pattern, what it matched, and the human's own reason. No config syntax
+ * The `locked` cause text: the pattern, what it matched, and the human's own sentence. No config syntax
  * and no instructions — the fix belongs to whoever wrote the rule, and the model must not be invited to
  * edit it (see `prompt.ts`).
  */
-function hardDenyCause(rule: HardDenyRule, value: string): string {
+function lockedCause(rule: Rule, value: string): string {
 	const surface = rule.surface === "*" ? "" : `${rule.surface} `;
-	const where = `hardDeny ${surface}${displaySnippet(rule.pattern)}`;
+	const where = `gate.deny ${surface}${displaySnippet(rule.pattern)}`;
 	// The author's sentence first and the rule named after it, in the same shape a policy deny uses: a
 	// model acts on "name a directory instead", never on "blocked".
-	if (rule.reason === undefined) return `Blocked by a ${where} rule, which allow-everything cannot override`;
-	return `${rule.reason} (${where} \u2014 a deny that allow-everything cannot override)`;
+	if (rule.message === undefined) return `Blocked by a ${where} rule, which allow-everything cannot override`;
+	return `${rule.message} (${where} \u2014 a deny that allow-everything cannot override)`;
 }
 
 /**

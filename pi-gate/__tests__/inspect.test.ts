@@ -11,6 +11,15 @@ describe("extract", () => {
 		expect(facts.paths).toContain("/repo/.env");
 	});
 
+	// The shipped deny is a rule about the ROOT, so a quoted slash used as a delimiter must not answer to it.
+	it("tells a quoted delimiter from the root directory named as an argument", () => {
+		const delimiter = extract("bash", { command: "tr '/' '\\n' < list.txt" }, "/repo", CALL);
+		expect(delimiter.paths).not.toContain("/");
+		expect(extract("bash", { command: "find / -name x" }, "/repo", CALL).paths).toContain("/");
+		// Only a word that is nothing but separators is treated as data; a quoted path stays a path.
+		expect(extract("bash", { command: "cat '/etc/shadow'" }, "/repo", CALL).paths).toContain("/etc/shadow");
+	});
+
 	it("splits chained commands into one fact per segment", () => {
 		const facts = extract("bash", { command: "git status && rm -rf build" }, "/repo", CALL);
 		expect(shellSegments(facts)).toEqual(["git status", "rm -rf build"]);

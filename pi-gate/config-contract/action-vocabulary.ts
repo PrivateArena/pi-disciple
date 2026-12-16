@@ -7,7 +7,7 @@
 
 export type Action = "allow" | "ask" | "deny";
 
-/** Precedence order, lowest first: later scopes override earlier ones (last matching pattern wins). */
+/** Precedence order, lowest first: a later layer breaks a tie between rules that name the same amount. */
 export type Scope =
 	| "builtin"
 	| "global"
@@ -45,7 +45,7 @@ export function mostRestrictive(a: Action, b: Action): Action {
  * The object form of one `gate.permission` map value: the action, plus the sentence the human wants the
  * model to read when that rule speaks. `{ "action": "deny", "message": "…" }`.
  *
- * `reason` is accepted as an alias for `message` (the `hardDeny` spelling) because a rule that silently
+ * `reason` is accepted as an alias for `message` (the `gate.deny` spelling) because a rule that silently
  * drops the advice the author wrote is the failure this whole field exists to avoid.
  */
 export interface PermissionRuleOptions {
@@ -56,7 +56,12 @@ export interface PermissionRuleOptions {
 /** One value of a `gate.permission` pattern map: `"deny"` or `{ action, message }`. */
 export type PermissionValue = Action | PermissionRuleOptions;
 
-/** One entry of a `gate.permission` surface map, in file order. */
+/**
+ * One rule the gate knows how to answer a fact with, wherever it was written:
+ * a `gate.permission` entry, a `gate.grants` entry, or a `gate.deny` entry (whose `action` is always
+ * `"deny"`). One shape for all three, because all three are matched by the same matcher, carry the same
+ * advice, and end up in the same block text; what separates them is only *where* they are evaluated from.
+ */
 export interface PermissionEntry {
 	surface: string;
 	/** `"*"` for the shorthand string form (`"read": "allow"`). */
@@ -79,21 +84,6 @@ export interface GrantRule {
 	action: Action;
 	/** Same meaning and same placement as {@link PermissionEntry.message}. */
 	message?: string;
-}
-
-/**
- * One `gate.hardDeny` entry: a deny the "allow everything" mode cannot swallow (plan step C).
- *
- * Deliberately **not** a {@link GrantRule} and never an `action` field: there is exactly one action, and
- * the absence of a knob is what makes the entry un-coercible by a dialog click. `surface` is optional
- * because the common case is "this thing, wherever it appears" — a host, a file, a command — and `"*"`
- * means every surface, including the cross-cutting `path` / `external_directory` / `network` ones.
- */
-export interface HardDenyRule {
-	surface?: string;
-	pattern: string;
-	/** Shown in the block text and the review log: why a human wrote the rule, for whoever hits it. */
-	reason?: string;
 }
 
 /** A `==`-prefixed key is documentation in this file, so no layer of the gate may read it as config. */

@@ -33,39 +33,67 @@ describe("parseGateConfig", () => {
 		expect(parsed.entries).toHaveLength(1);
 	});
 
-	describe("rule advice", () => {
-		it("reads the { action, message } form of a pattern", () => {
-			const parsed = parseGateConfig({ gate: { permission: { bash: { "find / *": { action: "deny", message: "Name a directory in the workspace." } } } } }, "test");
-			expect(parsed.errors).toEqual([]);
-			expect(parsed.entries).toEqual([{ surface: "bash", pattern: "find / *", action: "deny", message: "Name a directory in the workspace." }]);
-		});
+describe("rule advice", () => {
+	it("reads the { action, message } form of a pattern", () => {
+		const parsed = parseGateConfig({ gate: { permission: { bash: { "find / *": { action: "deny", message: "Name a directory in the workspace." } } } } }, "test");
+		expect(parsed.errors).toEqual([]);
+		expect(parsed.entries).toEqual([{ surface: "bash", pattern: "find / *", action: "deny", message: "Name a directory in the workspace." }]);
+	});
 
-		it("takes `reason` as an alias, so a rule copied from hardDeny keeps its sentence", () => {
-			const parsed = parseGateConfig({ gate: { permission: { path: { "/": { action: "deny", reason: "Broad scan." } } } } }, "test");
-			expect(parsed.entries).toEqual([{ surface: "path", pattern: "/", action: "deny", message: "Broad scan." }]);
-		});
+	it("takes `reason` as an alias, so a line copied from the deny list keeps its sentence", () => {
+		const parsed = parseGateConfig({ gate: { permission: { path: { "/": { action: "deny", reason: "Broad scan." } } } } }, "test");
+		expect(parsed.entries).toEqual([{ surface: "path", pattern: "/", action: "deny", message: "Broad scan." }]);
+	});
 
-		it("keeps a rule whose advice is unreadable and says so", () => {
-			const parsed = parseGateConfig({ gate: { permission: { bash: { "ls *": { action: "deny", message: 7 } } } } }, "test");
-			expect(parsed.entries).toEqual([{ surface: "bash", pattern: "ls *", action: "deny" }]);
-			expect(parsed.errors.join(" ")).toContain('["ls *"].message must be a non-empty string');
-		});
+	it("keeps a rule whose advice is unreadable and says so", () => {
+		const parsed = parseGateConfig({ gate: { permission: { bash: { "ls *": { action: "deny", message: 7 } } } } }, "test");
+		expect(parsed.entries).toEqual([{ surface: "bash", pattern: "ls *", action: "deny" }]);
+		expect(parsed.errors.join(" ")).toContain('["ls *"].message must be a non-empty string');
+	});
 
-		it("refuses an action slot that is neither an action nor { action, … }", () => {
-			const parsed = parseGateConfig({ gate: { permission: { bash: { "ls *": { message: "no action" } } } } }, "test");
-			expect(parsed.entries).toEqual([]);
-			expect(parsed.errors.join(" ")).toContain('is not "allow"|"ask"|"deny" or { "action": …, "message": … }');
-		});
+	it("refuses an action slot that is neither an action nor { action, … }", () => {
+		const parsed = parseGateConfig({ gate: { permission: { bash: { "ls *": { message: "no action" } } } } }, "test");
+		expect(parsed.entries).toEqual([]);
+		expect(parsed.errors.join(" ")).toContain('is not "allow"|"ask"|"deny" or { "action": …, "message": … }');
+	});
 
-		it("warns about a rule object written one level too high, which would be a dead pattern", () => {
-			const parsed = parseGateConfig({ gate: { permission: { bash: { action: "deny", "*": "ask" } } } }, "test");
-			expect(parsed.errors.join(" ")).toContain("looks like a rule object written one level too high");
-		});
+	it("warns about a rule object written one level too high, which would be a dead pattern", () => {
+		const parsed = parseGateConfig({ gate: { permission: { bash: { action: "deny", "*": "ask" } } } }, "test");
+		expect(parsed.errors.join(" ")).toContain("looks like a rule object written one level too high");
+	});
 
-		it("parses the advice on a hand-written grant too", () => {
-			const parsed = parseGateConfig({ gate: { grants: { global: [{ surface: "bash", pattern: "git *", action: { action: "allow", message: "Commit with the make target." } }] } } }, "test");
-			expect(parsed.grants.global).toEqual([{ surface: "bash", pattern: "git *", action: "allow", message: "Commit with the make target." }]);
-		});
+	it("parses the advice on a hand-written grant too, in both shapes", () => {
+		const nested = parseGateConfig({ gate: { grants: { global: [{ surface: "bash", pattern: "git *", action: { action: "allow", message: "Commit with the make target." } }] } } }, "test");
+		expect(nested.errors).toEqual([]);
+		expect(nested.grants.global).toEqual([{ surface: "bash", pattern: "git *", action: "allow", message: "Commit with the make target." }]);
+		// The shape the grant WRITER puts back into the file: the advice as a sibling of the bare action.
+		const sibling = parseGateConfig({ gate: { grants: { global: [{ surface: "bash", pattern: "git *", action: "allow", message: "Commit with the make target." }] } } }, "test");
+		expect(sibling.errors).toEqual([]);
+		expect(sibling.grants.global).toEqual([{ surface: "bash", pattern: "git *", action: "allow", message: "Commit with the make target." }]);
+	});
+});
+
+	it("parses the deny list: a bare pattern, an entry, and the two spellings of advice", () => {
+		const parsed = parseGateConfig({ gate: { deny: ["169.254.169.254", { surface: "path", pattern: "~/.ssh/*", message: "Keys are not for reading." }, { surface: "bash", pattern: "shutdown *", reason: "Not from an agent." }] } }, "test");
+		expect(parsed.errors).toEqual([]);
+		expect(parsed.deny).toEqual([
+			{ surface: "*", pattern: "169.254.169.254", action: "deny" },
+			{ surface: "path", pattern: "~/.ssh/*", action: "deny", message: "Keys are not for reading." },
+			{ surface: "bash", pattern: "shutdown *", action: "deny", message: "Not from an agent." },
+		]);
+	});
+
+	it("says so when the list is written under its old name, and loads it anyway", () => {
+		const parsed = parseGateConfig({ gate: { hardDeny: [{ pattern: "evil.test" }], deny: [{ pattern: "other.test" }] } }, "test");
+		expect(parsed.deny.map((entry) => entry.pattern)).toEqual(["other.test", "evil.test"]);
+		expect(parsed.errors.join(" ")).toContain("gate.hardDeny is now gate.deny");
+	});
+
+	it("refuses an action on a deny entry instead of silently dropping the ask the author meant", () => {
+		const parsed = parseGateConfig({ gate: { deny: [{ pattern: "docker *", action: "ask" }] } }, "test");
+		expect(parsed.deny).toHaveLength(1);
+		expect(parsed.deny[0]?.action).toBe("deny");
+		expect(parsed.errors.join(" ")).toContain("every gate.deny entry is a deny");
 	});
 
 	it("accepts an empty document", () => {

@@ -141,14 +141,38 @@ export function peelEnvPrefix(seg: string): { command: string; stripped: string[
 
 /** Quote-aware whitespace split. Expansion syntax is preserved, not evaluated. */
 export function tokenize(seg: string): string[] {
-	const out: string[] = [];
+	return tokenizeSegment(seg).map((token) => token.text);
+}
+
+/** One command word and whether every character of it was quoted. */
+export interface ShellToken {
+	text: string;
+	quoted: boolean;
+}
+
+/**
+ * `tokenize` with the quoting kept: `tr '/' '\\n'` has a `/` that the human quoted because it MEANS a
+ * slash, while `find /` has one that names the root directory. The gate cannot tell them apart after the
+ * quotes are gone, and a rule about a location should not fire on a delimiter.
+ */
+export function tokenizeSegment(seg: string): ShellToken[] {
+	const out: ShellToken[] = [];
 	let buf = "";
+	let quotedChars = 0;
 	let quote: '"' | "'" | null = null;
+	const push = () => {
+		if (buf) out.push({ text: buf, quoted: quotedChars === buf.length });
+		buf = "";
+		quotedChars = 0;
+	};
 	for (let i = 0; i < seg.length; i++) {
 		const c = seg[i]!;
 		if (quote) {
 			if (c === quote && seg[i - 1] !== "\\") quote = null;
-			else buf += c;
+			else {
+				buf += c;
+				quotedChars++;
+			}
 			continue;
 		}
 		if (c === "'" || c === '"') {
@@ -160,15 +184,12 @@ export function tokenize(seg: string): string[] {
 			continue;
 		}
 		if (/\s/.test(c)) {
-			if (buf) {
-				out.push(buf);
-				buf = "";
-			}
+			push();
 			continue;
 		}
 		buf += c;
 	}
-	if (buf) out.push(buf);
+	push();
 	return out;
 }
 

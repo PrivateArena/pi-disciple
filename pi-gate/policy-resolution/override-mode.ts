@@ -1,11 +1,10 @@
 /**
- * The layer above the precedence ladder: "allow everything" mode and the `hardDeny` list a mode cannot
+ * The layer above the precedence ladder: "allow everything" mode and the `gate.deny` list a mode cannot
  * swallow (plan step 7, split out of `policy.ts`).
  */
 
-import { type HardDenyRule } from "../config-contract/action-vocabulary.ts";
+import type { Policy, Rule } from "./call-decision.ts";
 import { type Facts, isShellTool } from "../inspect.ts";
-import { type Policy } from "./call-decision.ts";
 import { patternMatches } from "./surface-matching.ts";
 
 /**
@@ -31,19 +30,22 @@ export const ALLOW_ALL_WINDOW_MS = 5 * 60 * 1000;
 export const ALLOW_ALL_WINDOW_MINUTES = Math.round(ALLOW_ALL_WINDOW_MS / 60_000);
 
 /**
- * The `gate.hardDeny` check: the one deny class the "allow everything" mode cannot swallow.
+ * The `gate.deny` check: the one deny the "allow everything" mode cannot swallow.
  *
  * It looks at **everything** the call touches — every fact value on every surface, every path spelling,
- * every host — because the thing a human wrote a hardDeny about is a thing, not a surface: a host
+ * every host — because the thing a human wrote a locked deny about is a thing, not a surface: a host
  * appears as a `network` fact, inside a `bash` segment and inside a `curl` argument rendering, and a rule
  * that only checked the surface it was keyed to would miss the call that spells it differently. Surface
  * filtering is by {@link patternMatches} semantics, so a `path` rule uses the path matcher, a `network`
  * rule the domain matcher, and a shell segment still matches a chained pattern segment by segment.
  *
+ * That cross-surface probe is the whole reason this list is not just more `gate.permission` rules: the
+ * ladder answers one fact at a time, and "never this thing, however it is spelled" is one rule here.
+ *
  * First match wins, and the offending value comes back so the block text can name what tripped.
  */
-export function matchHardDeny(facts: Facts, policy: Policy): { rule: HardDenyRule; value: string } | undefined {
-	if (policy.hardDeny.length === 0) return undefined;
+export function matchLockedRule(facts: Facts, policy: Policy): { rule: Rule; value: string } | undefined {
+	if (policy.locked.length === 0) return undefined;
 	const shell = isShellTool(facts.toolName);
 	const shellValues = facts.surfaces.find(([surface]) => surface === facts.toolName)?.[1] ?? [];
 	const probes: Array<{ surface: string; value: string; segments?: readonly string[] }> = [];
@@ -52,7 +54,7 @@ export function matchHardDeny(facts: Facts, policy: Policy): { rule: HardDenyRul
 		for (const value of values) probes.push({ surface, value, ...(segments ? { segments } : {}) });
 	}
 	for (const spelling of facts.paths) probes.push({ surface: "path", value: spelling });
-	for (const rule of policy.hardDeny) {
+	for (const rule of policy.locked) {
 		for (const probe of probes) {
 			if (rule.surface !== "*" && rule.surface !== probe.surface && rule.surface !== facts.toolName) continue;
 			if (patternMatches(probe.surface, rule.pattern, probe.value, probe.segments)) return { rule, value: probe.value };

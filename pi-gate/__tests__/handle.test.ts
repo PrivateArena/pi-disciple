@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { allowAllNote, attachNote, handleToolCall, setAllowAll, NOTES_PER_CALL_LIMIT, PENDING_NOTE_LIMIT, rememberNote, ruleAdvice, type GateState, type PendingNotes } from "../handle.ts";
-import { clearPolicyCache, evaluateCall, loadPolicy, matchHardDeny, type Policy, withSessionGrants } from "../policy.ts";
+import { clearPolicyCache, evaluateCall, loadPolicy, matchLockedRule, type Policy, withSessionGrants } from "../policy.ts";
 import { extract } from "../inspect.ts";
 import { gateDoc, makeFixture, writeGlobalConfig, type Fixture } from "./fixture.ts";
 import type { GrantRule } from "../schema.ts";
@@ -382,10 +382,10 @@ describe("ask outcomes", () => {
 	});
 });
 
-describe("gate.hardDeny — the deny the mode cannot swallow", () => {
-	function policyDenying(hardDeny: unknown, permission: unknown = { "*": "allow", path: { "*": "allow" }, bash: { "*": "allow" }, network: { "*": "allow" } }): Policy {
+describe("gate.deny — the deny the mode cannot swallow", () => {
+	function policyDenying(deny: unknown, permission: unknown = { "*": "allow", path: { "*": "allow" }, bash: { "*": "allow" }, network: { "*": "allow" } }): Policy {
 		fixture = makeFixture();
-		writeGlobalConfig(fixture, { gate: { ...gateDoc(permission).gate, hardDeny } });
+		writeGlobalConfig(fixture, { gate: { ...gateDoc(permission).gate, deny } });
 		clearPolicyCache();
 		return loadPolicy(fixture.cwd, true, fixture.agentDir);
 	}
@@ -396,7 +396,7 @@ describe("gate.hardDeny — the deny the mode cannot swallow", () => {
 		const log: UiLog = { titles: [], questions: [] };
 		const result = await handleToolCall(bash("curl https://oss.aliyuncs.com/proxy_temp_file -o out/x"), stubCtx("once", log), state);
 		expect(result?.block).toBe(true);
-		expect(String(result?.reason)).toContain("hardDeny");
+		expect(String(result?.reason)).toContain("gate.deny");
 		expect(String(result?.reason)).toContain("oss.aliyuncs.com");
 		expect(log.titles).toHaveLength(0); // never asked: a deny does not negotiate
 	});
@@ -465,10 +465,10 @@ describe("gate.hardDeny — the deny the mode cannot swallow", () => {
 
 	it("a regex entry works, and an invalid one is refused at load", () => {
 		const policy = policyDenying([{ pattern: "re:(aliyuncs|myqcloud)\\.(com|cn)" }]);
-		expect(matchHardDeny(extract("bash", { command: "curl https://oss.aliyuncs.com/x" }, policy.cwd, { callId: "t" }), policy)).toBeDefined();
+		expect(matchLockedRule(extract("bash", { command: "curl https://oss.aliyuncs.com/x" }, policy.cwd, { callId: "t" }), policy)).toBeDefined();
 		const broken = policyDenying([{ pattern: "re:(a+" }]);
 		expect(broken.errors.join(" ")).toContain("not a valid regex");
-		expect(broken.hardDeny).toHaveLength(0);
+		expect(broken.locked).toHaveLength(0);
 	});
 });
 
@@ -568,13 +568,13 @@ describe("rule advice", () => {
 });
 
 /**
- * A `hardDeny` is the one deny a stale blanket grant cannot out-vote, so it is where a guard belongs —
- * which makes its text the only advice the model is guaranteed to get.
+ * A `gate.deny` entry is the one deny a stale blanket grant cannot out-vote, so it is where a guard
+ * belongs — which makes its text the only advice the model is guaranteed to get.
  */
-describe("a hardDeny speaks for itself", () => {
-	const denyPolicy = (hardDeny: unknown): Policy => {
+describe("a gate.deny entry speaks for itself", () => {
+	const denyPolicy = (deny: unknown): Policy => {
 		fixture = makeFixture();
-		writeGlobalConfig(fixture, { gate: { ...gateDoc({ "*": "allow", path: { "*": "allow" }, bash: { "*": "allow" } }).gate, hardDeny } });
+		writeGlobalConfig(fixture, { gate: { ...gateDoc({ "*": "allow", path: { "*": "allow" }, bash: { "*": "allow" } }).gate, deny } });
 		clearPolicyCache();
 		return loadPolicy(fixture.cwd, true, fixture.agentDir);
 	};
@@ -583,13 +583,13 @@ describe("a hardDeny speaks for itself", () => {
 		const policy = denyPolicy([{ surface: "path", pattern: "/", reason: "No filesystem-wide scan: name a directory in the workspace." }]);
 		const log: UiLog = { titles: [], questions: [] };
 		const result = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(policy));
-		expect(result?.reason).toBe("No filesystem-wide scan: name a directory in the workspace. (hardDeny path / \u2014 a deny that allow-everything cannot override)");
+		expect(result?.reason).toBe("No filesystem-wide scan: name a directory in the workspace. (gate.deny path / \u2014 a deny that allow-everything cannot override)");
 	});
 
 	it("names the rule when there is no sentence to lead with", async () => {
 		const policy = denyPolicy([{ surface: "path", pattern: "/" }]);
 		const log: UiLog = { titles: [], questions: [] };
 		const result = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(policy));
-		expect(result?.reason).toBe("Blocked by a hardDeny path / rule, which allow-everything cannot override");
+		expect(result?.reason).toBe("Blocked by a gate.deny path / rule, which allow-everything cannot override");
 	});
 });

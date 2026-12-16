@@ -15,7 +15,7 @@
 
 import { pathSpellings } from "./pattern/path-spellings.ts";
 import { normaliseCommand } from "./pattern/shell-commands.ts";
-import { peelEnvPrefix, segmentCommands, tokenize } from "./pattern/shell-segmentation.ts";
+import { peelEnvPrefix, segmentCommands, tokenizeSegment } from "./pattern/shell-segmentation.ts";
 import { displaySnippet } from "./render/text.ts";
 import { pushUnique } from "./ordered-unique.ts";
 import { isLoopbackHost, looksLikeUrl, networkTargets, parseNetworkTarget } from "./network.ts";
@@ -142,15 +142,25 @@ function scanPathParams(input: Record<string, unknown>, cwd: string): string[] {
 /** Path-looking argument tokens of a shell segment, plus its redirect targets. */
 function shellPathTokens(seg: string, cwd: string): string[] {
 	const out: string[] = [];
-	const tokens = tokenize(seg);
+	const tokens = tokenizeSegment(seg);
 	for (let i = 1; i < tokens.length; i++) {
-		const raw = tokens[i]!;
+		const token = tokens[i]!;
+		const raw = token.text;
 		if (/^[-<>|&]/.test(raw) || raw === "--") continue;
+		// A quoted run of separators is a DELIMITER, not the root named as an argument: `tr '/' '\\n'`
+		// translates slashes, it does not walk the filesystem. The shipped deny is a `path` rule, so without
+		// this it would fire on ordinary text processing.
+		if (token.quoted && onlySeparators(raw)) continue;
 		if (!looksLikePath(raw)) continue;
 		out.push(...pathSpellings(raw, cwd));
 	}
 	for (const target of redirectTargets(seg)) out.push(...pathSpellings(target, cwd));
 	return out;
+}
+
+/** True when the token is nothing but path separators (`/`, `//`). */
+function onlySeparators(token: string): boolean {
+	return token.length > 0 && [...token].every((c) => c === "/" || c === "\\");
 }
 
 /** Host facts, deduped, in the order the call spelled them (plan step B2: `networkTargets` per segment). */

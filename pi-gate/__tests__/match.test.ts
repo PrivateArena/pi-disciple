@@ -23,6 +23,8 @@ import {
 	isWrappedSegment,
 	normaliseCommand,
 	compoundPatternParts,
+	literalPrefix,
+	refines,
 } from "../match.ts";
 
 describe("wildcardMatch", () => {
@@ -46,6 +48,56 @@ describe("wildcardMatch", () => {
 		expect(wildcardMatch("git status *", "git status")).toBe(true);
 		expect(wildcardMatch("git status *", "git status --short")).toBe(true);
 		expect(wildcardMatch("git status *", "git commit")).toBe(false);
+	});
+});
+
+describe("literalPrefix (what a rule spells out before it guesses)", () => {
+	it("counts the characters a rule names before it starts guessing", () => {
+		expect(literalPrefix("find / *")).toBe(7);
+		expect(literalPrefix("find *")).toBe(5);
+		expect(literalPrefix("*")).toBe(0);
+		expect(literalPrefix("*.env")).toBe(0);
+		expect(literalPrefix("git status")).toBe(10);
+		expect(literalPrefix("git push *")).toBe(9);
+	});
+	it("counts a regex up to its first metacharacter", () => {
+		expect(literalPrefix("re:^find / ")).toBe(7);
+		expect(literalPrefix("re:(find|du) / ")).toBe(0);
+		expect(literalPrefix("re:aliyuncs")).toBe(8);
+	});
+	it("expands ~ before counting, because the author spelled it out", () => {
+		expect(literalPrefix("~/projects/*")).toBe(literalPrefix("$HOME/projects/*"));
+		expect(literalPrefix("~/projects/*")).toBeGreaterThan(literalPrefix("~/p/*"));
+	});
+});
+
+describe("refines (what may release a deny from another layer)", () => {
+	it("accepts an exception written in the deny's own language", () => {
+		// An exact command names one call, whatever the deny covered.
+		expect(refines("find / -name x", "find / *")).toBe(true);
+		expect(refines("/repo/private/creds.env", "*.env")).toBe(true);
+		// A head deny is about everything below its head, so a longer head from the same anchor is inside it.
+		expect(refines("find /home/me/proj/*", "find /home/*")).toBe(true);
+		expect(refines("/repo/secrets/*", "/repo/*")).toBe(true);
+		// A shape deny is about text anywhere, so an exception may add around it.
+		expect(refines("*.env.example", "*.env")).toBe(true);
+		expect(refines("~/.ssh/id_rsa.pub", "*id_rsa*")).toBe(true);
+	});
+	it("refuses a rule that says less, or says something else", () => {
+		expect(refines("find *", "find / *")).toBe(false);
+		expect(refines("*", "find / *")).toBe(false);
+		expect(refines("find /home/*", "find /home/*")).toBe(false);
+		// The fail-open this closes: a folder-wide allow is not inside a secret deny.
+		expect(refines("/repo/**", "*.env")).toBe(false);
+		expect(refines("cat *", "*.env")).toBe(false);
+		expect(refines("cat *", "re:.*secret.*")).toBe(false);
+		// Disjoint shapes, not nested ones: `find / *` speaks only about the argument "/".
+		expect(refines("find /home/me/proj/*", "find / *")).toBe(false);
+		expect(refines("*.secret", "*.env")).toBe(false);
+	});
+	it("compares the text the author spelled out, not the length of the line", () => {
+		expect(refines("~/projects/web/*", "~/projects/*")).toBe(true);
+		expect(refines("~/p/*", "~/projects/*")).toBe(false);
 	});
 });
 
