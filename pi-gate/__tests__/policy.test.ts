@@ -461,6 +461,31 @@ describe("hardDeny rules reach the matcher", () => {
 	});
 });
 
+describe("a regex deny rule reaches a shell segment", () => {
+	it("fires on one segment whatever pipes its source contains", () => {
+		const { policy, cwd } = setup({ "*": "ask", bash: { "*": "ask", "re:(find|du) (/|~) ": "deny" } });
+		expect(actionOf(policy, cwd, "bash", { command: "find / -name x" })).toBe("deny");
+		expect(actionOf(policy, cwd, "bash", { command: "du ~ -s" })).toBe("deny");
+		expect(actionOf(policy, cwd, "bash", { command: "grep -rn x src/" })).toBe("ask");
+	});
+});
+
+describe("a wildcard argument is a statement about its directory", () => {
+	// The hole a command glob cannot cover: `du -sh /*` never spells the root as `/`, so only the
+	// location rules can say "not the whole filesystem" for every command that tries it.
+	it("answers a `/` rule with a call that named only /*", () => {
+		const { policy, cwd } = setup({ "*": "ask", bash: { "*": "ask" }, path: { "*": "allow", "/": "deny", "/build": "deny" } });
+		expect(actionOf(policy, cwd, "bash", { command: "du -sh /*" })).toBe("deny");
+		expect(actionOf(policy, cwd, "bash", { command: "ls /*" })).toBe("deny");
+		// `/build/*` is not the spelling `/build`, and no glob in a rule can say "this directory, with or
+		// without a wildcard tail" — the parent spelling is what closes the `/build` rule on it.
+		expect(actionOf(policy, cwd, "bash", { command: "rm -rf /build/*" })).toBe("deny");
+		expect(actionOf(policy, cwd, "read", { path: "/build/generated.cc" })).not.toBe("deny");
+		expect(actionOf(policy, cwd, "bash", { command: "du -sh /home/me/cache" })).toBe("ask");
+		expect(actionOf(policy, cwd, "bash", { command: "ls src/*" })).toBe("ask");
+	});
+});
+
 describe("a hardDeny that names an unknown surface is visible, not silent", () => {
 	function withHardDeny(hardDeny: unknown, permission: unknown = { "*": "allow" }) {
 		fixture = makeFixture();

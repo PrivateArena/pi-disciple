@@ -11,18 +11,36 @@ import { expandHome, wildcardMatch } from "./glob.ts";
 // ---------------------------------------------------------------------------
 
 /**
- * Every spelling a path argument can take, so a rule cannot be dodged by `..`, a symlink or a
- * relative path: the lexical absolute path, and the realpath of its nearest existing ancestor.
+ * Every spelling a path argument can take, so a rule cannot be dodged by `..`, a symlink, a
+ * relative path or a wildcard: the lexical absolute path, the realpath of its nearest existing
+ * ancestor, and — for an argument whose last segment is a glob — the directory it walks.
+ *
+ * The glob parent is what makes `du -sh /*` a statement about `/`: a rule a model could disarm by
+ * typing two characters after the path is not a rule, and this function exists so that the same
+ * location answers the same rule however it is spelled.
  */
 export function pathSpellings(p: string, cwd: string): string[] {
 	const raw = p.trim();
 	if (!raw) return [];
 	const expanded = expandHome(raw);
 	const lexical = isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded);
-	const out = new Set<string>([trimTrailingSlash(lexical)]);
-	const real = realpathNearest(lexical);
-	if (real) out.add(trimTrailingSlash(real));
+	const out = new Set<string>();
+	addSpelling(out, lexical);
+	// A wildcard last segment names the directory it walks: `du -sh /*` is a statement about `/`.
+	if (isGlobSegment(basename(lexical))) addSpelling(out, dirname(lexical));
 	return [...out];
+}
+
+/** The lexical spelling of one path, plus the realpath of its nearest existing ancestor. */
+function addSpelling(out: Set<string>, p: string): void {
+	out.add(trimTrailingSlash(p));
+	const real = realpathNearest(p);
+	if (real) out.add(trimTrailingSlash(real));
+}
+
+/** True when a path's last segment is a wildcard (`*`, `**`, `*.ts`, `a?b`) rather than one name. */
+function isGlobSegment(segment: string): boolean {
+	return segment.includes("*") || segment.includes("?");
 }
 
 function trimTrailingSlash(p: string): string {

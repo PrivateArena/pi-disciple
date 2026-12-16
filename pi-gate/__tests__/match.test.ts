@@ -22,6 +22,7 @@ import {
 	regexPatternError,
 	isWrappedSegment,
 	normaliseCommand,
+	compoundPatternParts,
 } from "../match.ts";
 
 describe("wildcardMatch", () => {
@@ -52,6 +53,16 @@ describe("pathSpellings", () => {
 	it("resolves relative, dot-dot, and trailing slashes against cwd", () => {
 		const spellings = pathSpellings("./src/../src/a.ts/", "/repo");
 		expect(spellings).toContain("/repo/src/a.ts");
+	});
+
+	it("adds the directory a wildcard argument walks", () => {
+		expect(pathSpellings("/var/log/*", "/repo")).toContain("/var/log");
+		expect(pathSpellings("src/*.ts", "/repo")).toContain("/repo/src");
+		expect(pathSpellings("/home/me/**", "/repo")).toContain("/home/me");
+	});
+
+	it("adds nothing for an argument that names one file", () => {
+		expect(pathSpellings("/repo/a.ts", "/repo")).toEqual(["/repo/a.ts"]);
 	});
 
 	it("includes a realpath spelling when the path exists", () => {
@@ -234,6 +245,14 @@ describe("regex patterns (re:)", () => {
 		expect(regexPatternError("re:(a+")).toContain("not a valid regex");
 		expect(regexPatternError(`re:${"a".repeat(600)}`)).toContain("regex limit");
 	});
+	it("is never split into chained commands at its own pipes", () => {
+		// A `|` used to read as a shell pipe inside a pattern: the regex came back as two "commands", which
+		// matched no segment of any call, and a deny rule written as a regex silently denied nothing.
+		expect(compoundPatternParts("re:(find|du) / ")).toBeUndefined();
+		expect(compoundPatternParts("re:find [^|;&]* /")).toBeUndefined();
+		expect(compoundPatternParts("git status * && npm test")).toHaveLength(2);
+	});
+
 	it("a regex rule is never an exact rule (floors keep their teeth)", () => {
 		const cmd = "cat ~/.pi/agent/extensions/pi-disciple/config.json";
 		expect(wildcardMatch("re:cat .*config\\.json", cmd)).toBe(true);

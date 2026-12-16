@@ -27,7 +27,7 @@ import type { HardDenyRule } from "./config-contract/action-vocabulary.ts";
 import { appendPersisted, appendSession, toGrantRules, type PersistedScope, type WriteResult } from "./grants.ts";
 import { ask, blockReason, type AskResult } from "./prompt.ts";
 import { defaultLogPath, redact, reviewLog } from "./log.ts";
-import { displaySnippet } from "./render/text.ts";
+import { codeSpan, displaySnippet } from "./render/text.ts";
 import type { GrantRule } from "./config-contract/action-vocabulary.ts";
 
 export interface GateState {
@@ -60,16 +60,61 @@ export interface GateDeps {
 
 export const OBSERVED_CALL_LIMIT = 64;
 
-/** callId → note. Bounded like {@link GateState.subagentCalls}: a blocked or aborted call never produces a result to consume it. */
-export type PendingNotes = Map<string, string>;
-export const PENDING_NOTE_LIMIT = 64;
+/** One note waiting for a call's result: the human's words from the dialog, or a rule's own advice. */
+export interface GateNote {
+	source: "user" | "policy";
+	text: string;
+	/** The rule that spoke (`bash \`find / *\``), for a `policy` note. */
+	rule?: string;
+}
 
-export function rememberNote(notes: PendingNotes, callId: string, note: string): void {
+/** What one note reaches the model as, at the head of the result it belongs to. */
+export function noteText(note: GateNote): string {
+	if (note.source === "user") return `Allowed by user with note: ${note.text}`;
+	return `Advice from a gate rule (${note.rule}): ${note.text}`;
+}
+
+/** callId → notes in writing order. Bounded like {@link GateState.subagentCalls}: a blocked or aborted call never produces a result to consume them. */
+export type PendingNotes = Map<string, GateNote[]>;
+export const PENDING_NOTE_LIMIT = 64;
+/** The most advice one call may be handed: a model reads the first lines and skims the rest. */
+export const NOTES_PER_CALL_LIMIT = 3;
+
+export function rememberNote(notes: PendingNotes, callId: string, note: GateNote): void {
 	if (notes.size >= PENDING_NOTE_LIMIT && !notes.has(callId)) {
 		const oldest = notes.keys().next();
 		if (!oldest.done) notes.delete(oldest.value);
 	}
-	notes.set(callId, note);
+	const queued = notes.get(callId) ?? [];
+	if (queued.length >= NOTES_PER_CALL_LIMIT) return;
+	notes.set(callId, [...queued, note]);
+}
+
+/**
+ * The advice written on the rules that decided this call, deduped and in evaluation order.
+ *
+ * A rule only speaks when it really spoke: `check.rule` is the winning rule of that fact, and a fact that
+ * ended on `deny` never runs, so its advice belongs to {@link blockReason} and not to a result.
+ */
+export function ruleAdvice(decision: Decision): GateNote[] {
+	const seen = new Set<string>();
+	const out: GateNote[] = [];
+	for (const check of decision.checks) {
+		const message = check.rule?.message;
+		if (message === undefined || check.action === "deny") continue;
+		const rule = `${check.rule!.surface} ${codeSpan(check.rule!.pattern)}`;
+		const key = `${rule}\u0000${message}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push({ source: "policy", text: message, rule });
+	}
+	return out;
+}
+
+/** Queue everything this call should teach the model on its way out, the human's note first. */
+function queueAdvice(state: GateState, event: ToolCallEvent, decision: Decision, userNote?: string): void {
+	if (userNote !== undefined) rememberNote(state.pendingNotes, event.toolCallId, { source: "user", text: userNote });
+	for (const note of ruleAdvice(decision)) rememberNote(state.pendingNotes, event.toolCallId, note);
 }
 
 /**
@@ -85,7 +130,7 @@ export function attachNote(event: ToolResultEvent, notes: PendingNotes): ToolRes
 	if (note === undefined) return undefined;
 	notes.delete(event.toolCallId);
 	return {
-		content: [{ type: "text", text: `Allowed by user with note: ${note}` }, ...event.content],
+		content: [...note.map((one) => ({ type: "text" as const, text: noteText(one) })), ...event.content],
 		details: event.details,
 		isError: event.isError,
 		...(event.usage === undefined ? {} : { usage: event.usage }),
@@ -149,6 +194,7 @@ export async function handleToolCall(
 
 		if (decision.action === "allow") {
 			if (policy.config.reviewLog) await logit(appendLog, logPath, policy, decision, "allow", sub);
+			queueAdvice(state, event, decision);
 			return;
 		}
 		if (decision.action === "deny") {
@@ -162,6 +208,8 @@ export async function handleToolCall(
 		// explicit instruction and blocks without asking anyway, is above it (handled above).
 		if (allowAllActive(state.allowAll, now())) {
 			await logit(appendLog, logPath, policy, decision, "allow_all", sub);
+			// The mode answers the question, not the advice: a rule the human wrote still says its piece.
+			queueAdvice(state, event, decision);
 			return;
 		}
 
@@ -253,7 +301,7 @@ export async function handleToolCall(
 			if (decision.action === "allow") break;
 		}
 
-		if (note) rememberNote(state.pendingNotes, event.toolCallId, note);
+		queueAdvice(state, event, decision, note);
 		return;
 	} catch (error) {
 		const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -272,9 +320,12 @@ export function setAllowAll(state: GateState, allowAll: AllowAll): void {
  * edit it (see `prompt.ts`).
  */
 function hardDenyCause(rule: HardDenyRule, value: string): string {
-	const surface = rule.surface === "*" ? "" : `${rule.surface}: `;
-	const reason = rule.reason ? ` — ${rule.reason}` : "";
-	return `hardDeny ${surface}${displaySnippet(rule.pattern)}${reason}`;
+	const surface = rule.surface === "*" ? "" : `${rule.surface} `;
+	const where = `hardDeny ${surface}${displaySnippet(rule.pattern)}`;
+	// The author's sentence first and the rule named after it, in the same shape a policy deny uses: a
+	// model acts on "name a directory instead", never on "blocked".
+	if (rule.reason === undefined) return `Blocked by a ${where} rule, which allow-everything cannot override`;
+	return `${rule.reason} (${where} \u2014 a deny that allow-everything cannot override)`;
 }
 
 /**

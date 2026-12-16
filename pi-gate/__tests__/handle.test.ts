@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { allowAllNote, attachNote, handleToolCall, PENDING_NOTE_LIMIT, rememberNote, type GateState } from "../handle.ts";
-import { clearPolicyCache, loadPolicy, matchHardDeny, type Policy, withSessionGrants } from "../policy.ts";
+import { allowAllNote, attachNote, handleToolCall, setAllowAll, NOTES_PER_CALL_LIMIT, PENDING_NOTE_LIMIT, rememberNote, ruleAdvice, type GateState, type PendingNotes } from "../handle.ts";
+import { clearPolicyCache, evaluateCall, loadPolicy, matchHardDeny, type Policy, withSessionGrants } from "../policy.ts";
 import { extract } from "../inspect.ts";
 import { gateDoc, makeFixture, writeGlobalConfig, type Fixture } from "./fixture.ts";
 import type { GrantRule } from "../schema.ts";
@@ -82,7 +82,7 @@ describe("ask outcomes", () => {
 		const log: UiLog = { titles: [], questions: [] };
 		const result = await handleToolCall(bash("git commit -m x", "c1"), stubCtx("allow_reason", log), state);
 		expect(result).toBeUndefined();
-		expect(state.pendingNotes.get("c1")).toBe("use the make target instead");
+		expect(state.pendingNotes.get("c1")?.[0]?.text).toBe("use the make target instead");
 	});
 
 	it("redacts secrets out of an allow-with-reason note", async () => {
@@ -93,11 +93,11 @@ describe("ask outcomes", () => {
 			ui: { ...stubCtx("allow_reason", { titles: [], questions: [] }).ui, input: async () => "keep going, token=abc123" },
 		} as unknown as ExtensionContext;
 		await handleToolCall(bash("git commit -m x", "c1"), ctx, state);
-		expect(state.pendingNotes.get("c1")).toContain("token=<redacted>");
+		expect(state.pendingNotes.get("c1")?.[0]?.text).toContain("token=<redacted>");
 	});
 
 	it("puts the queued note on that call's result and nowhere else", async () => {
-		const notes = new Map([["c1", "use the make target instead"]]);
+		const notes: PendingNotes = new Map([["c1", [{ source: "user", text: "use the make target instead" }]]]);
 		const result = { type: "tool_result", toolCallId: "c1", toolName: "bash", input: {}, content: [{ type: "text", text: "ok" }], isError: false } as unknown as Parameters<typeof attachNote>[0];
 		const patched = attachNote(result, notes);
 		expect(patched?.content?.map((part) => (part as { text?: string }).text)).toEqual(["Allowed by user with note: use the make target instead", "ok"]);
@@ -107,8 +107,8 @@ describe("ask outcomes", () => {
 	});
 
 	it("drops the oldest note past the ceiling so an unresultful call cannot leak the map", () => {
-		const notes = new Map();
-		for (let i = 0; i <= PENDING_NOTE_LIMIT; i++) rememberNote(notes, `c${i}`, "n");
+		const notes: PendingNotes = new Map();
+		for (let i = 0; i <= PENDING_NOTE_LIMIT; i++) rememberNote(notes, `c${i}`, { source: "user", text: "n" });
 		expect(notes.size).toBe(PENDING_NOTE_LIMIT);
 		expect(notes.has("c0")).toBe(false);
 	});
@@ -469,5 +469,127 @@ describe("gate.hardDeny — the deny the mode cannot swallow", () => {
 		const broken = policyDenying([{ pattern: "re:(a+" }]);
 		expect(broken.errors.join(" ")).toContain("not a valid regex");
 		expect(broken.hardDeny).toHaveLength(0);
+	});
+});
+
+/**
+ * A rule's own `message`: the sentence the human wrote, shown where the call's outcome is decided —
+ * the block text when the call does not run, the head of its result when it does. The generic
+ * "Blocked by policy" line cannot tell a filesystem-wide scan from a secret file, and a model that
+ * cannot tell them apart re-offers the call in the next spelling.
+ */
+describe("rule advice", () => {
+	const SCAN_ADVICE = "Avoid searching the whole filesystem. Name a directory inside the workspace, or delegate the survey.";
+
+	const resultFor = (callId: string, text = "ok") =>
+		({ type: "tool_result", toolCallId: callId, toolName: "bash", input: {}, content: [{ type: "text", text }], isError: false }) as unknown as Parameters<typeof attachNote>[0];
+
+	it("says a denied call why, in the human's words, and still names the rule", async () => {
+		const policy = policyWith({ "*": "ask", bash: { "*": "ask", "find / *": { action: "deny", message: SCAN_ADVICE } } });
+		const log: UiLog = { titles: [], questions: [] };
+		const result = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(policy));
+		expect(result?.block).toBe(true);
+		expect(result?.reason).toBe(`${SCAN_ADVICE} (bash \`find / *\` = deny, global)`);
+	});
+
+	it("tells two denies apart: the deciding rule speaks, not the surface", async () => {
+		const location = policyWith({ "*": "ask", bash: { "*": "ask" }, path: { "*": "allow", "/": { action: "deny", message: "The scan root is the problem, not the flags." } } });
+		const command = policyWith({ "*": "ask", bash: { "*": "ask", "find *": { action: "deny", message: "Use grep with a path instead." } } });
+		const log: UiLog = { titles: [], questions: [] };
+		const byLocation = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(location));
+		const byCommand = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(command));
+		expect(byLocation?.reason).toContain("The scan root is the problem, not the flags.");
+		expect(byCommand?.reason).toContain("Use grep with a path instead.");
+		expect(byLocation?.reason).not.toContain("Use grep");
+	});
+
+	it("falls back to the generic line when the deciding rule wrote no advice", async () => {
+		const policy = policyWith({ "*": "ask", bash: { "*": "ask", "find / *": "deny" } });
+		const log: UiLog = { titles: [], questions: [] };
+		const result = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(policy));
+		expect(result?.reason).toBe("Blocked by policy (bash `find / *` = deny, global)");
+	});
+
+	it("shows the advice of the rule that is asking, in the dialog itself", async () => {
+		const policy = policyWith({ "*": "ask", bash: { "du *": { action: "ask", message: "A whole-disk du is expected here, but slow." } } });
+		const log: UiLog = { titles: [], questions: [] };
+		await handleToolCall(bash("du -sh /*"), stubCtx("once", log), stateFor(policy));
+		expect(log.titles[0]).toContain("advice: A whole-disk du is expected here, but slow.");
+	});
+
+	it("never puts advice on a blocked call's note queue: the block text already carries it", async () => {
+		const policy = policyWith({ "*": "ask", bash: { "*": "ask", "find / *": { action: "deny", message: SCAN_ADVICE } } });
+		const state = stateFor(policy);
+		await handleToolCall(bash("find / -name x", "c1"), stubCtx("once", { titles: [], questions: [] }), state);
+		expect(state.pendingNotes.size).toBe(0);
+	});
+
+	it("rides the result of a call an allow rule let through", async () => {
+		const policy = policyWith({ "*": "ask", bash: { "*": { action: "allow", message: "This repo has a vendor tree: exclude it from a search." } } });
+		const state = stateFor(policy);
+		const log: UiLog = { titles: [], questions: [] };
+		expect(await handleToolCall(bash("find . -name x", "c1"), stubCtx("once", log), state)).toBeUndefined();
+		expect(state.pendingNotes.get("c1")).toEqual([{ source: "policy", text: "This repo has a vendor tree: exclude it from a search.", rule: "bash `*`" }]);
+		const patched = attachNote(resultFor("c1"), state.pendingNotes);
+		expect(patched?.content?.map((part) => (part as { text?: string }).text)).toEqual([
+			"Advice from a gate rule (bash `*`): This repo has a vendor tree: exclude it from a search.",
+			"ok",
+		]);
+	});
+
+	it("rides the result of a call the human answered at a dialog", async () => {
+		const policy = policyWith({ "*": "ask", bash: { "du *": { action: "ask", message: "A disk-wide du takes minutes." } } });
+		const state = stateFor(policy);
+		const log: UiLog = { titles: [], questions: [] };
+		expect(await handleToolCall(bash("du -sh /*", "c1"), stubCtx("once", log), state)).toBeUndefined();
+		expect(state.pendingNotes.get("c1")?.map((note) => note.source)).toEqual(["policy"]);
+	});
+
+	it("answers the note on the mode path too: allow-everything is not a silence", async () => {
+		const policy = policyWith({ "*": "ask", bash: { "grep -r *": { action: "allow", message: "Name a directory." } } });
+		const state = stateFor(policy);
+		setAllowAll(state, { until: null });
+		expect(await handleToolCall(bash("grep -r x .", "c1"), stubCtx("undefined", { titles: [], questions: [] }), state)).toBeUndefined();
+		expect(state.pendingNotes.get("c1")?.[0]?.text).toBe("Name a directory.");
+	});
+
+	it("speaks once per rule, whatever the number of facts that rule decided", () => {
+		const policy = policyWith({ "*": "ask", bash: { "*": { action: "allow", message: "Name a directory." } } });
+		const decision = evaluateCall("bash", { command: "cd a && cd b && cd c" }, policy.cwd, { callId: "t" }, policy);
+		expect(ruleAdvice(decision)).toHaveLength(1);
+	});
+
+	it("caps what one call may be handed, the human's note first", () => {
+		const notes: PendingNotes = new Map();
+		rememberNote(notes, "c1", { source: "user", text: "human" });
+		for (let i = 0; i < NOTES_PER_CALL_LIMIT; i++) rememberNote(notes, "c1", { source: "policy", text: `m${i}`, rule: "bash `*`" });
+		expect(notes.get("c1")?.map((note) => note.text)).toEqual(["human", "m0", `m1`]);
+	});
+});
+
+/**
+ * A `hardDeny` is the one deny a stale blanket grant cannot out-vote, so it is where a guard belongs —
+ * which makes its text the only advice the model is guaranteed to get.
+ */
+describe("a hardDeny speaks for itself", () => {
+	const denyPolicy = (hardDeny: unknown): Policy => {
+		fixture = makeFixture();
+		writeGlobalConfig(fixture, { gate: { ...gateDoc({ "*": "allow", path: { "*": "allow" }, bash: { "*": "allow" } }).gate, hardDeny } });
+		clearPolicyCache();
+		return loadPolicy(fixture.cwd, true, fixture.agentDir);
+	};
+
+	it("leads with the sentence its author wrote", async () => {
+		const policy = denyPolicy([{ surface: "path", pattern: "/", reason: "No filesystem-wide scan: name a directory in the workspace." }]);
+		const log: UiLog = { titles: [], questions: [] };
+		const result = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(policy));
+		expect(result?.reason).toBe("No filesystem-wide scan: name a directory in the workspace. (hardDeny path / \u2014 a deny that allow-everything cannot override)");
+	});
+
+	it("names the rule when there is no sentence to lead with", async () => {
+		const policy = denyPolicy([{ surface: "path", pattern: "/" }]);
+		const log: UiLog = { titles: [], questions: [] };
+		const result = await handleToolCall(bash("find / -name x"), stubCtx("once", log), stateFor(policy));
+		expect(result?.reason).toBe("Blocked by a hardDeny path / rule, which allow-everything cannot override");
 	});
 });

@@ -8,10 +8,13 @@ import {
 	isAction,
 	isDocKey,
 	isRecord,
+	isRuleOptions,
 	type Action,
 	type GrantRule,
 	type HardDenyRule,
 	type PermissionEntry,
+	type PermissionRuleOptions,
+	type PermissionValue,
 } from "./action-vocabulary.ts";
 import { DEFAULT_GUARD_CONFIG, parseGuardConfig, type GuardConfig } from "./guard-section.ts";
 import { DEFAULT_LOOP_CONFIG, parseLoopConfig, type LoopConfig } from "./loop-section.ts";
@@ -21,7 +24,8 @@ export interface GateConfig {
 	reviewLog: boolean;
 	/** 0 waits forever; any timeout or dismiss resolves to abort, never to allow. */
 	promptTimeoutMs: number;
-	permission: Record<string, Action | Record<string, Action>>;
+	/** `"read": "allow"` for a class-wide action, or a `{ pattern: action | { action, message } }` map. */
+	permission: Record<string, Action | Record<string, PermissionValue>>;
 	/** Deny rules above the mode and above any matching allow. Config-only; the dialog never writes them. */
 	hardDeny: HardDenyRule[];
 	/** The output guard (`guard.ts`): a tool call that arrived as text and would have ended the run. */
@@ -81,6 +85,39 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 	loop: DEFAULT_LOOP_CONFIG,
 };
 
+/**
+ * One action slot of a `gate.permission` or `gate.grants` entry: the bare `"allow"|"ask"|"deny"`, or the
+ * `{ "action": …, "message": … }` object form. `undefined` means "not an action slot", and the caller
+ * reports the entry; a bad `message` costs the advice and never the rule.
+ */
+export function parsePermissionValue(value: unknown, where: string, errors: string[]): PermissionRuleOptions | undefined {
+	if (isAction(value)) return { action: value };
+	if (!isRuleOptions(value)) return undefined;
+	const message = readAdvice(value as unknown as Record<string, unknown>, where, errors);
+	return { action: value.action, ...(message === undefined ? {} : { message }) };
+}
+
+/** The advice a rule object carries: `message`, or `reason` as an alias, or nothing. */
+function readAdvice(value: Record<string, unknown>, where: string, errors: string[]): string | undefined {
+	const key = value.message !== undefined ? "message" : value.reason !== undefined ? "reason" : undefined;
+	if (key === undefined) return undefined;
+	const text = trimmed(value[key]);
+	if (text === undefined) {
+		errors.push(`${where}.${key} must be a non-empty string, ignored`);
+		return undefined;
+	}
+	return text;
+}
+
+/**
+ * A pattern key that is really a rule-object key, mistyped one level up:
+ * `"bash": { "action": "deny" }` reads as the pattern `action`, which no command ever is.
+ */
+function misplacedAdvice(pattern: string, where: string, errors: string[]): void {
+	if (pattern !== "action" && pattern !== "message" && pattern !== "reason") return;
+	errors.push(`${where}["${pattern}"] looks like a rule object written one level too high: the class-wide rule is \"*\": { "action": …, "message": … }`);
+}
+
 /** Ordered permission entries of a `gate.permission` map (insertion order is the rule order). */
 export function flattenPermission(permission: GateConfig["permission"]): PermissionEntry[] {
 	const out: PermissionEntry[] = [];
@@ -91,6 +128,7 @@ export function flattenPermission(permission: GateConfig["permission"]): Permiss
 		} else if (value && typeof value === "object") {
 			for (const [pattern, action] of Object.entries(value)) {
 				if (isAction(action)) out.push({ surface, pattern, action });
+				else if (isRuleOptions(action)) out.push({ surface, pattern, ...action });
 			}
 		}
 	}
@@ -147,9 +185,15 @@ export function parseGateConfig(raw: unknown, where: string): ParsedGateConfig {
 					entries.push({ surface, pattern: "*", action: value });
 				} else if (isRecord(value)) {
 					for (const [pattern, action] of Object.entries(value)) {
-						if (checkedPattern(pattern, `${where}: gate.permission.${surface}["${pattern}"]`, errors) === undefined) continue;
-						if (isAction(action)) entries.push({ surface, pattern, action });
-						else errors.push(`${where}: gate.permission.${surface}["${pattern}"] is not an action, ignored`);
+						const label = `${where}: gate.permission.${surface}["${pattern}"]`;
+						if (checkedPattern(pattern, label, errors) === undefined) continue;
+						misplacedAdvice(pattern, `${where}: gate.permission.${surface}`, errors);
+						const parsed = parsePermissionValue(action, label, errors);
+						if (parsed === undefined) {
+							errors.push(`${label} is not "allow"|"ask"|"deny" or { "action": …, "message": … }, ignored`);
+							continue;
+						}
+						entries.push({ surface, pattern, ...parsed });
 					}
 				} else {
 					errors.push(`${where}: gate.permission.${surface} must be "allow"|"ask"|"deny" or a pattern map, ignored`);
@@ -201,8 +245,14 @@ export function parseHardDenyList(raw: unknown, where: string, errors: string[])
 			errors.push(`${where}[${i}].reason must be a string, ignored`);
 			return;
 		}
+		if (item.message !== undefined && typeof item.message !== "string") {
+			errors.push(`${where}[${i}].message must be a string, ignored`);
+			return;
+		}
 		if (checkedPattern(item.pattern, `${where}[${i}].pattern`, errors) === undefined) return;
-		const reason = trimmed(item.reason);
+		// `message` is the permission-rule spelling of the same advice, and a typo here would otherwise
+		// leave a rule that blocks in silence.
+		const reason = trimmed(item.reason) ?? trimmed(item.message);
 		out.push({
 			surface: trimmed(item.surface) ?? "*",
 			pattern: item.pattern,
@@ -220,12 +270,17 @@ function parseGrantList(raw: unknown, where: string, errors: string[]): GrantRul
 	}
 	const out: GrantRule[] = [];
 	raw.forEach((item, i) => {
-		if (!isRecord(item) || typeof item.surface !== "string" || typeof item.pattern !== "string" || !isAction(item.action)) {
+		if (!isRecord(item) || typeof item.surface !== "string" || typeof item.pattern !== "string") {
 			errors.push(`${where}[${i}] must be {surface, pattern, action}, ignored`);
 			return;
 		}
 		if (checkedPattern(item.pattern, `${where}[${i}].pattern`, errors) === undefined) return;
-		out.push({ surface: item.surface, pattern: item.pattern, action: item.action });
+		const parsed = parsePermissionValue(item.action, `${where}[${i}]`, errors);
+		if (parsed === undefined) {
+			errors.push(`${where}[${i}].action must be "allow"|"ask"|"deny" or { "action": …, "message": … }, ignored`);
+			return;
+		}
+		out.push({ surface: item.surface, pattern: item.pattern, ...parsed });
 	});
 	return out;
 }

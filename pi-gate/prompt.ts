@@ -75,7 +75,16 @@ export function dialogTitle(decision: Decision, sub?: { role: string; task: stri
 	// A protected location has no grantable rule of its own (its answer is the exact command, which the
 	// command question already offered), and a dialog must not imply one that is not there.
 	const closable = decision.grant || decision.action !== "ask" ? "" : "\nno rule can close this question \u2014 \"Allow once\" lets this call through";
-	return `pi-gate: ${heading}${question} \u2014 ${codeSpan(displaySnippet(facts.preview))}${floors}${origin}${banner}${ruleLine(decision)}${closable}\n${surfaceSummary(decision)}`;
+	return `pi-gate: ${heading}${question} \u2014 ${codeSpan(displaySnippet(facts.preview))}${floors}${origin}${banner}${adviceLine(decision)}${ruleLine(decision)}${closable}\n${surfaceSummary(decision)}`;
+}
+
+/**
+ * The advice the author of the rule that is asking wrote for their own future reference, shown to the
+ * human at the moment they answer for it. Silent unless a rule that decided this call carries a message.
+ */
+function adviceLine(decision: Decision): string {
+	const advice = decision.matched?.message ?? decision.checks.find((check) => check.rule?.message)?.rule?.message;
+	return advice ? `\nadvice: ${displaySnippet(advice)}` : "";
 }
 
 function surfaceSummary(decision: Decision): string {
@@ -111,7 +120,10 @@ export function blockReason(decision: Decision, kind: "policy_deny" | "hard_deny
 	// the pattern and the human's reason, because the only useful answer to "why was this blocked" is the
 	// sentence the person who blocked it wrote.
 	if (kind === "hard_deny") {
-		return `Blocked by a hardDeny rule: ${instruction ?? codeSpan(displaySnippet(facts.preview))} matches a deny that allow-everything cannot override.`;
+		// The cause line comes fully composed from `hardDenyCause`, with the author's own sentence first:
+		// this layer does not know which fact tripped, and a reason written by a human should not be
+		// buried under a generic opener the model cannot act on.
+		return instruction ?? `Blocked by a hardDeny rule: ${codeSpan(displaySnippet(facts.preview))} matches a deny that allow-everything cannot override.`;
 	}
 	if (kind === "no_ui") {
 		const offers = neededOffers(decision);
@@ -124,7 +136,21 @@ export function blockReason(decision: Decision, kind: "policy_deny" | "hard_deny
 		);
 	}
 	const rule = matched ? ` (${matched.surface} ${codeSpan(matched.pattern)} = deny, ${matched.scope})` : "";
-	return `Blocked by policy${rule}`;
+	const advice = kind === "policy_deny" ? denyAdvice(decision) : undefined;
+	return advice ? `${advice}${rule}` : `Blocked by policy${rule}`;
+}
+
+/**
+ * The advice a `deny` rule carries, in the order a model can use it: the sentence written on the rule that
+ * actually decided the call, then the first deny of this decision that has one at all.
+ *
+ * "Blocked by policy" cannot tell a filesystem-wide scan from a secret file, and a model that cannot tell
+ * them apart guesses at the reason and re-offers the call in another spelling.
+ */
+function denyAdvice(decision: Decision): string | undefined {
+	const matched = decision.matched;
+	if (matched?.action === "deny" && matched.message) return matched.message;
+	return decision.checks.find((check) => check.action === "deny" && check.rule?.message)?.rule?.message;
 }
 
 /**

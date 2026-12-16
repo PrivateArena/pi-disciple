@@ -5,7 +5,7 @@
  */
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { type Action, type GrantRule, type HardDenyRule, type PermissionEntry, SCOPE_PRECEDENCE, type Scope, isAction } from "../config-contract/action-vocabulary.ts";
+import { type Action, type GrantRule, type HardDenyRule, type PermissionEntry, SCOPE_PRECEDENCE, type Scope, isAction, isRuleOptions } from "../config-contract/action-vocabulary.ts";
 import { DEFAULT_GATE_CONFIG, type GateConfig, type PartialGateConfig, flattenPermission, parseGateConfig } from "../config-contract/gate-section.ts";
 import { type GuardConfig, mergeGuardConfigs } from "../config-contract/guard-section.ts";
 import { type LoopConfig, mergeLoopConfigs } from "../config-contract/loop-section.ts";
@@ -101,7 +101,7 @@ function buildPolicy(o: {
 	if (o.projectFile) absorb(o.projectFile, "project");
 
 	const permission = globalConfig.permission ?? DEFAULT_GATE_CONFIG.permission;
-	const defaultAction = isAction(permission["*"]) ? (permission["*"] as Action) : "ask";
+	const defaultAction = classWideAction(permission["*"]) ?? "ask";
 	// The built-in defaults are a real rule layer, not display text: without it a machine with no config
 	// file — or one that omits `permission` — would ask for every call, including the reads and
 	// in-workspace edits the shipped defaults allow. Only when no file supplies a permission map.
@@ -156,7 +156,8 @@ export function classWideAction(value: unknown): Action | undefined {
 	if (isAction(value)) return value;
 	if (!value || typeof value !== "object") return undefined;
 	const star = (value as Record<string, unknown>)["*"];
-	return isAction(star) ? star : undefined;
+	if (isAction(star)) return star;
+	return isRuleOptions(star) ? star.action : undefined;
 }
 
 /**
@@ -179,7 +180,7 @@ function fallbackRulesFor(permission: GateConfig["permission"], named: ReadonlyS
 		if (isAction(value)) continue; // `"read": "allow"` already IS the class-wide rule
 		if (!value || typeof value !== "object") continue;
 		const star = (value as Record<string, unknown>)["*"];
-		if (isAction(star)) continue; // the map already states its own default
+		if (isAction(star) || isRuleOptions(star)) continue; // the map already states its own default
 		const documented = (DEFAULT_GATE_CONFIG.permission as Record<string, unknown>)[surface];
 		const action = isAction(documented) ? documented : undefined;
 		if (action === undefined) continue;

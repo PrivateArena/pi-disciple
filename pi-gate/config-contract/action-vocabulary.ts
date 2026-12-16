@@ -32,9 +32,29 @@ export function isAction(value: unknown): value is Action {
 	return value === "allow" || value === "ask" || value === "deny";
 }
 
+/** True when a `gate.permission` map value is the `{ action, … }` object form rather than a bare action. */
+export function isRuleOptions(value: unknown): value is PermissionRuleOptions {
+	return typeof value === "object" && value !== null && !Array.isArray(value) && isAction((value as PermissionRuleOptions).action);
+}
+
 export function mostRestrictive(a: Action, b: Action): Action {
 	return ACTION_SEVERITY[a] >= ACTION_SEVERITY[b] ? a : b;
 }
+
+/**
+ * The object form of one `gate.permission` map value: the action, plus the sentence the human wants the
+ * model to read when that rule speaks. `{ "action": "deny", "message": "…" }`.
+ *
+ * `reason` is accepted as an alias for `message` (the `hardDeny` spelling) because a rule that silently
+ * drops the advice the author wrote is the failure this whole field exists to avoid.
+ */
+export interface PermissionRuleOptions {
+	action: Action;
+	message?: string;
+}
+
+/** One value of a `gate.permission` pattern map: `"deny"` or `{ action, message }`. */
+export type PermissionValue = Action | PermissionRuleOptions;
 
 /** One entry of a `gate.permission` surface map, in file order. */
 export interface PermissionEntry {
@@ -42,6 +62,14 @@ export interface PermissionEntry {
 	/** `"*"` for the shorthand string form (`"read": "allow"`). */
 	pattern: string;
 	action: Action;
+	/**
+	 * Model-facing advice written next to the rule (`{ "action": …, "message": … }`).
+	 *
+	 * Its position follows the action it belongs to: on a `deny` it IS the block text the model reads, and
+	 * on a rule that let the call run it rides the tool result as a note. One field, one reader — the human
+	 * reads the dialog, which already shows the rule.
+	 */
+	message?: string;
 }
 
 /** A persisted grant: `gate.grants.global` / `gate.grants.project` in a config file. */
@@ -49,6 +77,8 @@ export interface GrantRule {
 	surface: string;
 	pattern: string;
 	action: Action;
+	/** Same meaning and same placement as {@link PermissionEntry.message}. */
+	message?: string;
 }
 
 /**

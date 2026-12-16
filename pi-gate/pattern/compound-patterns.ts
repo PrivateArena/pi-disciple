@@ -4,6 +4,7 @@
  */
 
 import { wildcardMatch } from "./glob.ts";
+import { isRegexPattern } from "./regex-dialect.ts";
 import { normaliseCommand } from "./shell-commands.ts";
 import { segmentCommands } from "./shell-segmentation.ts";
 
@@ -16,6 +17,10 @@ import { segmentCommands } from "./shell-segmentation.ts";
  * chain them, and a chained pattern has to match the call it was written for.
  */
 export function compoundPatternParts(pattern: string): string[] | undefined {
+	// A `re:` pattern is ONE pattern, and `|` is its own syntax: splitting it at a pipe or a bracket class
+	// would hand back "chained commands" that match no call, so a deny rule written as a regex would
+	// silently stop denying. Each shell segment is matched against the regex separately by the caller.
+	if (isRegexPattern(pattern)) return undefined;
 	if (!/[|;&\n]/.test(pattern)) return undefined;
 	const parts = segmentCommands(pattern).map(normaliseCommand).filter(Boolean);
 	return parts.length > 1 ? parts : undefined;

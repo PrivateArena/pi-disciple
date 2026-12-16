@@ -33,6 +33,41 @@ describe("parseGateConfig", () => {
 		expect(parsed.entries).toHaveLength(1);
 	});
 
+	describe("rule advice", () => {
+		it("reads the { action, message } form of a pattern", () => {
+			const parsed = parseGateConfig({ gate: { permission: { bash: { "find / *": { action: "deny", message: "Name a directory in the workspace." } } } } }, "test");
+			expect(parsed.errors).toEqual([]);
+			expect(parsed.entries).toEqual([{ surface: "bash", pattern: "find / *", action: "deny", message: "Name a directory in the workspace." }]);
+		});
+
+		it("takes `reason` as an alias, so a rule copied from hardDeny keeps its sentence", () => {
+			const parsed = parseGateConfig({ gate: { permission: { path: { "/": { action: "deny", reason: "Broad scan." } } } } }, "test");
+			expect(parsed.entries).toEqual([{ surface: "path", pattern: "/", action: "deny", message: "Broad scan." }]);
+		});
+
+		it("keeps a rule whose advice is unreadable and says so", () => {
+			const parsed = parseGateConfig({ gate: { permission: { bash: { "ls *": { action: "deny", message: 7 } } } } }, "test");
+			expect(parsed.entries).toEqual([{ surface: "bash", pattern: "ls *", action: "deny" }]);
+			expect(parsed.errors.join(" ")).toContain('["ls *"].message must be a non-empty string');
+		});
+
+		it("refuses an action slot that is neither an action nor { action, … }", () => {
+			const parsed = parseGateConfig({ gate: { permission: { bash: { "ls *": { message: "no action" } } } } }, "test");
+			expect(parsed.entries).toEqual([]);
+			expect(parsed.errors.join(" ")).toContain('is not "allow"|"ask"|"deny" or { "action": …, "message": … }');
+		});
+
+		it("warns about a rule object written one level too high, which would be a dead pattern", () => {
+			const parsed = parseGateConfig({ gate: { permission: { bash: { action: "deny", "*": "ask" } } } }, "test");
+			expect(parsed.errors.join(" ")).toContain("looks like a rule object written one level too high");
+		});
+
+		it("parses the advice on a hand-written grant too", () => {
+			const parsed = parseGateConfig({ gate: { grants: { global: [{ surface: "bash", pattern: "git *", action: { action: "allow", message: "Commit with the make target." } }] } } }, "test");
+			expect(parsed.grants.global).toEqual([{ surface: "bash", pattern: "git *", action: "allow", message: "Commit with the make target." }]);
+		});
+	});
+
 	it("accepts an empty document", () => {
 		expect(parseGateConfig(undefined, "test").errors).toEqual([]);
 		expect(parseGateConfig({ nothing: true }, "test").errors).toEqual([]);
