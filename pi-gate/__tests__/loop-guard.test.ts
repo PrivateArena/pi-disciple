@@ -104,9 +104,11 @@ describe("what a call does to the world", () => {
 		// `/dev/null` makes no file, so a discard is still a read — the head decides, as ever.
 		expect(effect("bash", bash("head notes.md > /dev/null 2>&1 | head | wc -l 2>/dev/null"))).toBe("read");
 		expect(effect("bash", bash("head notes.md > dump.txt 2>&1 | head | wc -l 2>/dev/null"))).toBe("write");
-		// A quoted `>` is a grep pattern, not a redirect, and this is a raw-text scan. `write` is the honest
-		// answer to "cannot prove it": the call runs every time and only loses its claim on the next one.
-		expect(effect("bash", bash('grep -rn "a > b" f 2>/dev/null | head | wc -l 2>/dev/null'))).toBe("write");
+		// A quoted `>` is a grep pattern, and the call is now READ rather than the `write` a raw-text scan had to
+		// guess: `parseShellWords` proves no file is opened, so the guard may answer a repeat of this grep from
+		// the context. The next line keeps the mirror case honest — an unquoted `>` is still a write.
+		expect(effect("bash", bash('grep -rn "a > b" f 2>/dev/null | head | wc -l 2>/dev/null'))).toBe("read");
+		expect(effect("bash", bash("grep -rn a > b 2>/dev/null"))).toBe("write");
 	});
 
 	it("matches a subcommand on its raw tokens, so a reader named by a flag is not dead policy", () => {

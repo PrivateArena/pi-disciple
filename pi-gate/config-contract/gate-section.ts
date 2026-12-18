@@ -66,22 +66,19 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 			"*.pem": "deny",
 			"*.key": "deny",
 			"*id_rsa*": "deny",
-			// The filesystem root, whoever names it: `find /`, `cd /` and then `find .`, `du -sh /*`. A rule
-			// about the LOCATION reaches every command, which no command glob can do.
+			// The filesystem root, whoever names it: a scan rooted here, a `cd` here and then a relative walk, a
+			// glob of everything under here. A rule about the LOCATION reaches every command, which no command
+			// glob can do — and it is the ONLY rule the scan guard needs now, because a root or home argument is a
+			// fact of the call whether the head was `find`, `du`, `ls`, `grep` or `cd`.
 			"/": { action: "deny", message: SCAN_ROOT },
-			// Home spelled as a directory (`~/…`); the bare `~` argument is the bash rules below.
+			// Home as an argument of its own — `find ~`, `grep -rl pat ~`, `du -sh ~`, and the `cd ~` that starts a
+			// relative walk from there. A single-quoted `~` is a character the author searched for, and the
+			// extractor keeps that out of the fact, which is why `grep '~' notes.md` stays free.
 			"~": { action: "deny", message: SCAN_HOME },
 		},
 		external_directory: "ask",
 		bash: {
 			"*": "ask",
-			"find / *": { action: "deny", message: SCAN_ROOT },
-			"find ~ *": { action: "deny", message: SCAN_HOME },
-			"find $HOME *": { action: "deny", message: SCAN_HOME },
-			"grep * ~": { action: "deny", message: SCAN_HOME },
-			"grep * $HOME": { action: "deny", message: SCAN_HOME },
-			"rg * ~": { action: "deny", message: SCAN_HOME },
-			"rg * $HOME": { action: "deny", message: SCAN_HOME },
 		},
 		/**
 		 * The egress surface (plan step B4): one fact per host a call can reach, allow-by-default so no

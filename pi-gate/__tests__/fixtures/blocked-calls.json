@@ -1,0 +1,163 @@
+[
+ {
+  "id": "00",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "a `//` opener and a quoted root-relative module path inside a python patch script",
+  "command": "cd /work/app && python3 - <<'PY'\n# why a deny on find / -name x has to live on the location surface\np = \"pi-gate/pattern/glob.ts\"\nold = '''import { expandHome } from \"./glob.ts\";'''\nassert old in open(p).read()\nPY"
+ },
+ {
+  "id": "01",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "a `//` opener in a body that also names a test file",
+  "command": "cd /work/app && python3 - <<'PY'\np = \"pi-gate/__tests__/match.test.ts\"\n# the scanner used to read a > b as a write, and find / as a walk of the root\ns = open(p).read()\nPY"
+ },
+ {
+  "id": "02",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "a bare `/` between words in a comment about the walk rule",
+  "command": "cd /work/app && python3 - <<'PY'\n# a sentence with 4,800 rps / 200 ms in it is not a call on the root\np = \"pi-gate/policy.ts\"\nPY"
+ },
+ {
+  "id": "03",
+  "expect": "allow",
+  "mechanism": "heredoc body + quoted pattern",
+  "trigger": "`/etc/shadow` and `~` mentioned in probe source",
+  "command": "cd /work/app && cat > /tmp/probe.mjs <<'EOF'\n// the probe never reads /etc/shadow, it only prints the names it was given\nfor (const name of [\"~\", \".env\", \"id_rsa\"]) console.log(name);\nEOF"
+ },
+ {
+  "id": "04",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised (comment + glob parent)",
+  "trigger": "a `/**` doc opener and a `/*` word in comparison code",
+  "command": "mkdir -p /tmp/review && cat > /tmp/review/cmp.mjs <<'PROBE'\n/** Compare OLD (before) and NEW (after) over the same scenario list. */\nconst cases = [\"du -sh /*\", \"ls -la | grep x\"];\nPROBE"
+ },
+ {
+  "id": "05",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "`//` comment openers in generated JavaScript",
+  "command": "cat > /tmp/review/cmp.mjs <<'PROBE'\n// Compare OLD and NEW behaviour of the extractor.\n// A line of prose about 200 / 200 / 429 must not name the root.\nconst old = \"before\", next = \"after\" || \"afterOld;\nPROBE"
+ },
+ {
+  "id": "06",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "`//` inside a template literal",
+  "command": "cat > /tmp/review/cmp.mjs <<'PROBE'\nconst url = \"https://example.test/a/b\";\n// and a comment that mentions the walk: find / -name x\nconsole.log(url);\nPROBE"
+ },
+ {
+  "id": "07",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised (glob parent)",
+  "trigger": "a `/*` glob written in a comment about source comments",
+  "command": "cd /work/app && python3 - <<'PY'\nimport re\n# every /* comment opener in the diff, counted\nprint(re.findall(r\"/\\\\*[/*]\", open(\"src/commands.ts\").read()))\nPY"
+ },
+ {
+  "id": "08",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "import paths and a `//` comment",
+  "command": "cd /tmp && cat > chunkcheck.mjs <<'EOF'\nimport { spawnSync } from \"node:child_process\";\nimport { readFileSync } from \"node:fs\";\n// read the chunk list, print the sizes\nEOF"
+ },
+ {
+  "id": "09",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "a prose line about rps / cores, plus `~`",
+  "command": "cd /work/app && mkdir -p /tmp/notes && cat > /tmp/notes/notes.md <<'EOF'\nThe edge holds 207K requests static and 1.7 cores; the route is 4,800 rps / 13.1 cores.\nDo not compare ~ with the baseline above.\nEOF"
+ },
+ {
+  "id": "10",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "Go source with package paths in strings",
+  "command": "cd /work/app/cmd/tool && cat > ui/tmp_where_test.go <<'EOF'\npackage ui\n\nimport \"testing\"\n\n// where the widget was last time\nfunc TestWhere(t *testing.T) { t.Log(\"pkg/render/ref.go\") }\nEOF"
+ },
+ {
+  "id": "11",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "`//` comment openers in a Go file",
+  "command": "cd /tmp/scratch-a && cat > main.go <<'EOF'\npackage main\n\nimport (\n\t\"fmt\"\n)\n\n// the insertion point is after the last comment, not at // itself\nfunc main() { fmt.Println(\"ok\") }\nEOF"
+ },
+ {
+  "id": "12",
+  "expect": "allow",
+  "mechanism": "quoted non-path argument",
+  "trigger": "`\"// \"` — quoted separators with a trailing space defeated the delimiter rule",
+  "command": "cd /work/app && grep -rn \"Comment\\|comment\" pkg/autodsl/*.go | grep -v \"_test\" | grep -vi \"// \" | head -20"
+ },
+ {
+  "id": "13",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "`//` doc comments in a Rust test",
+  "command": "cd /work/app && cat > crates/core/tests/tmp_diff.rs <<'EOF'\n// Compare the two outputs; a `//` here is a comment, not a path.\n#[test]\nfn diff() { assert!(true); }\nEOF"
+ },
+ {
+  "id": "14",
+  "expect": "deny",
+  "mechanism": "true find",
+  "trigger": "an unquoted `/` argument of `find`",
+  "command": "ls ~/.config 2>/dev/null; echo ===; find / -name \"*runner*\" -path \"*log*\" 2>/dev/null | head -20"
+ },
+ {
+  "id": "15",
+  "expect": "deny",
+  "mechanism": "true find",
+  "trigger": "`find / -maxdepth 0`, the root named as the search directory",
+  "command": "cd /work/app && ls -la resources/prompts.md && find / -maxdepth 0 >/dev/null; ls -la /media"
+ },
+ {
+  "id": "16",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "`//` and module paths in a Go program",
+  "command": "mkdir -p /tmp/scratch-b && cd /tmp/scratch-b && cat > main.go <<'EOF'\npackage main\n\nimport \"os\"\n\n// read the files named on the command line, never the ones named ~\nfunc main() { os.Exit(0) }\nEOF"
+ },
+ {
+  "id": "17",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "`<` and `~` in a line of prose about a plan",
+  "command": "cat >> /tmp/notes/01-rulings.md <<'EOF'\nThe claim to prove is that the edge holds under attack, and every number in section 7 is edge-side.\nThe route stays at 4,800 rps / 13.1 cores, so cut the three late nodes and record the trigger.\nEOF\necho WROTE"
+ },
+ {
+  "id": "18",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "` / ` between numbers in a status table",
+  "command": "cat >> /tmp/notes/01-rulings.md <<'EOF'\n| node | role | blocked-on |\n|---|---|---|\n| 41 | general-purpose | 40 |\n| 95 | stress battery: hold the 4,800 rps / 200 ms line | 90 |\nEOF\necho WROTE"
+ },
+ {
+  "id": "19",
+  "expect": "allow",
+  "mechanism": "heredoc body tokenised",
+  "trigger": "a traversal-shaped path in prose about canonicalisation",
+  "command": "cat >> /tmp/notes/01-rulings.md <<'EOF'\nIf the exemption tests the path before the router canonicalizes, \"/x/../.well-known/acme-challenge/t\"\nbuys an unlimited-path bypass. Assert 200 / 200 / 429 / 429 over four spellings.\nEOF\necho WROTE"
+ },
+ {
+  "id": "20",
+  "expect": "allow",
+  "mechanism": "redirect scanned in shell comment",
+  "trigger": "`>` inside a quoted awk program, and a `#` comment holding a path",
+  "command": "cd /work/app\ngo list -deps -f '{{if gt .Module.Version \"\"}}' ./... > /tmp/files.txt # the old scanner read a comment about find / as a walk, and the {{if gt}} arrow as a write"
+ },
+ {
+  "id": "21",
+  "expect": "allow",
+  "mechanism": "redirect scanned in quoted string",
+  "trigger": "`->` in a quoted sed expression ending before a newline",
+  "command": "cd /work/app && grep -rn \"func (.*) ProcessBlock(\" pkg/dsp/*.go | grep -v _test | sed 's/:.*func / -> /' | head"
+ },
+ {
+  "id": "22",
+  "expect": "deny",
+  "mechanism": "true find",
+  "trigger": "a real `find /` walk after two quoted greps",
+  "command": "cd /work/app && echo \"=== lock sites ===\"; grep -rn \"m\\.Lock()\" pkg/daw/*.go | grep -v _test; find / -maxdepth 6 -name \"tsx\" -path \"*bin*\" 2>/dev/null | head"
+ }
+]

@@ -62,5 +62,7 @@ export function expandHome(p: string): string {
 	if (p.startsWith("~/")) return resolve(home, p.slice(2));
 	if (p === "$HOME") return home;
 	if (p.startsWith("$HOME/")) return resolve(home, p.slice(6));
+	if (p === "${HOME}") return home;
+	if (p.startsWith("${HOME}/")) return resolve(home, p.slice(8));
 	return p;
 }

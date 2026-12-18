@@ -24,14 +24,7 @@
       },
       "external_directory": "ask",
       "bash": {
-        "*": "ask",
-        "find / *": { "action": "deny", "message": "Too broad: the whole filesystem. Name a workspace directory." },
-        "find ~ *": { "action": "deny", "message": "Too broad: all of home. Name a directory inside the project." },
-        "find $HOME *": { "action": "deny", "message": "Too broad: all of home. Name a directory inside the project." },
-        "grep * ~": { "action": "deny", "message": "Too broad: all of home. Name a directory inside the project." },
-        "grep * $HOME": { "action": "deny", "message": "Too broad: all of home. Name a directory inside the project." },
-        "rg * ~": { "action": "deny", "message": "Too broad: all of home. Name a directory inside the project." },
-        "rg * $HOME": { "action": "deny", "message": "Too broad: all of home. Name a directory inside the project." }
+        "*": "ask"
       },
       "network": {
         "*": "allow"
@@ -102,6 +95,7 @@
     "==network.limit": "this matches the ADDRESS A CALL NAMES, not the traffic: it is a fact extracted from the command line, not a firewall. A DNS answer that points at a blocked host, an HTTP redirect to one, a proxy or index configured in ~/.npmrc / pip.conf / $HTTPS_PROXY, and any program that resolves a name itself are all outside it. Enforce egress at the boundary too if you need a guarantee",
     "==network.floor": "every host fact is floored as network_egress, and only the network surface itself can answer it: bash: \"curl *\": \"allow\" says nothing about which host, exactly as it says nothing about which directory. The one exception is the surface's own untouched default, so a config that never mentions egress is not prompted for it",
     "==permission": "every key is a surface, and every value is either \"allow\"|\"ask\"|\"deny\" (which means \"*\" for that surface) or a { pattern: action } map; surface names are free-form, so any tool can be configured",
+    "==permission.surfaces": "a `path` or `external_directory` rule matches a LOCATION the call touches, one fact at a time; a `bash` rule matches the TEXT of a command, which includes every quoted string, comment and heredoc body inside it. So a rule about a directory belongs on `path`: one line there covers `find /`, `du -sh /*`, `cd / && find .`, `find ~`, `grep -rl pat ~` and `ls ~`, while a command pattern with a `*` in the middle is a rule about a sentence — `grep * ~ *`, the shape this file used to ship, denied a search whose PATTERN merely mentioned a tilde",
     "==precedence": "one fact is decided by the LAST rule written for it: the ladder is builtin, global, project, grants, and file order inside a scope. That is what lets a project override a global default, and lets an exception sit under the rule it excepts (\"*.env\": \"deny\", then \"*.env.example\": \"allow\"). One exception holds that back: across LAYERS a rule cannot release a `deny` unless it is written in the deny's own language \u2014 it names the exact call, or it repeats the deny's spelled-out head and goes further (`/repo/secrets/*` inside `/repo/*`), or it repeats the deny's shape and says more of it (`*.env.example` inside `*.env`). A folder-wide allow is not inside `*.env`, and `find *` is not inside `find / *`: the click that wrote the grant never read the file the deny was typed into. `ask` is not protected \u2014 overriding a question is what the ladder is for",
     "==permission.advice": "a pattern's value may be the object form \"action\": \"deny\", \"message\": \"your sentence\" instead of a bare action. `message` is text for the model, and where it appears follows the action it belongs to: on a deny it takes the place of the generic \"Blocked by policy\" line — the model reads your reason instead of guessing at one — and the rule that spoke is still named after it, so the line stays greppable back to this file. On an allow, or on an ask the human answered, the same sentence is prepended to that call's tool result, where the model reads the outcome: that is the warning channel, a rule that says \"avoid searching broadly\" without stopping the call",
     "==permission.advice.classwide": "the class-wide form is the \"*\" key of the map: \"bash\": { \"*\": { \"action\": \"ask\", \"message\": \"…\" } }. Writing { \"action\": … } directly under a surface names a pattern literally called \"action\", which no command can ever be, and the loader reports it as a rule object written one level too high",

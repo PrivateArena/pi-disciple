@@ -1,7 +1,12 @@
 /**
- * Quote-aware bash segmentation: the one seam for a future real shell parser
+ * Quote-aware bash segmentation: the split into the commands a call runs
  * (plan step 3, split out of `match.ts`).
+ *
+ * Where a heredoc ends is decided by `heredocTerminator`, imported from `shell-syntax.ts` so that the two
+ * passes cannot disagree about it: if they did, the disagreement would itself become a path fact.
  */
+
+import { heredocTerminator } from "./shell-syntax.ts";
 
 // ---------------------------------------------------------------------------
 // bash segmentation
@@ -90,28 +95,85 @@ export function segmentCommands(command: string): string[] {
 	return segments;
 }
 
-/** Index just past the whole heredoc (header line + body + terminator line). */
+/**
+ * Index of the newline that ends the last heredoc body a command line opens.
+ *
+ * Bash reads one body per `<<` on the line, in order, starting on the line after it. Stopping at the first
+ * introducer left the SECOND body's lines to be split as commands of their own, which is how a line of prose
+ * became argv again — so this walks every body the line opened, and returns the newline that ends the last one
+ * rather than the index past it: the caller copies the heredoc into the current command and must still SEE that
+ * newline as the separator it is. Swallowing it glued whatever came after the body onto the heredoc's own
+ * command, so `cat > f <<EOF … EOF` and the next call were one segment, judged against a command no shell ran.
+ */
 function consumeHeredoc(src: string, start: number): number {
-	let i = start + 2;
-	if (src[i] === "-") i++;
-	while (src[i] === " " || src[i] === "\t") i++;
-	let delim = "";
-	while (i < src.length && /[^\s|&;<>()]/.test(src[i]!)) delim += src[i++];
-	if (!delim) return start + 2;
-	const bare = delim.replace(/^['"`]|['"`]$/g, "");
-	if (!bare) return start + 2;
-	const lineEnd = src.indexOf("\n", i);
+	const lineEnd = src.indexOf("\n", start);
 	if (lineEnd < 0) return src.length;
-	const terminator = new RegExp(`^[ \t]*${bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \t]*$`);
+	const openers = heredocOpeners(src, start, lineEnd);
+	if (openers.length === 0) return start + 2;
 	let cursor = lineEnd + 1;
-	while (cursor < src.length) {
-		const next = src.indexOf("\n", cursor);
-		const line = src.slice(cursor, next < 0 ? src.length : next);
-		if (terminator.test(line)) return next < 0 ? src.length : next + 1;
-		if (next < 0) break;
-		cursor = next + 1;
+	let last = lineEnd;
+	for (const opener of openers) {
+		const terminator = heredocTerminator(opener);
+		let closed = false;
+		while (cursor < src.length) {
+			const next = src.indexOf("\n", cursor);
+			const line = src.slice(cursor, next < 0 ? src.length : next);
+			if (terminator.test(line)) {
+				last = next < 0 ? src.length : next;
+				cursor = next < 0 ? src.length : next + 1;
+				closed = true;
+				break;
+			}
+			if (next < 0) return src.length;
+			cursor = next + 1;
+		}
+		// A body that never ended: bash reads the rest of the call as that body, and so does the gate.
+		if (!closed) return src.length;
 	}
-	return src.length;
+	return last;
+}
+
+/** Every `<<DELIM` on one command line, in the order their bodies follow. */
+function heredocOpeners(src: string, from: number, lineEnd: number): Array<{ delim: string; stripTabs: boolean }> {
+	const out: Array<{ delim: string; stripTabs: boolean }> = [];
+	let i = from;
+	let quote: "'" | '"' | null = null;
+	while (i < lineEnd) {
+		const c = src[i]!;
+		if (quote) {
+			if (c === quote && src[i - 1] !== "\\") quote = null;
+			i++;
+			continue;
+		}
+		if (c === "'" || c === '"') {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (c === "<" && src[i + 1] === "<" && src[i + 2] !== "(" && src[i + 2] !== "<") {
+			let j = i + 2;
+			let stripTabs = false;
+			if (src[j] === "-") {
+				stripTabs = true;
+				j++;
+			}
+			while (src[j] === " " || src[j] === "\t") j++;
+			let delim = "";
+			const q = src[j];
+			if (q === "'" || q === '"' || q === "`") {
+				j++;
+				while (j < src.length && src[j] !== q) delim += src[j++];
+				j++;
+			} else {
+				while (j < lineEnd && /[^\s|&;<>()]/.test(src[j]!)) delim += src[j++];
+			}
+			if (delim) out.push({ delim, stripTabs });
+			i = j;
+			continue;
+		}
+		i++;
+	}
+	return out;
 }
 
 /** `start` points at "("; returns the index after the matching ")". */

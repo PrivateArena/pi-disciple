@@ -17,6 +17,7 @@ export * from "./pattern/rule-shape.ts";
 export * from "./pattern/path-spellings.ts";
 export * from "./pattern/protected-locations.ts";
 export * from "./pattern/shell-segmentation.ts";
+export * from "./pattern/shell-syntax.ts";
 export * from "./pattern/shell-commands.ts";
 export * from "./pattern/compound-patterns.ts";
 export * from "./render/text.ts";

@@ -4,6 +4,7 @@
  */
 
 import { peelEnvPrefix, tokenize } from "./shell-segmentation.ts";
+import { hasHeredocBody } from "./shell-syntax.ts";
 
 /**
  * Commands that run something *else*, so an `allow` on them is meaningless: they always escalate to
@@ -59,6 +60,10 @@ export function isWrappedSegment(seg: string, inPipeline = false): boolean {
 	if (!INTERPRETER_COMMANDS.includes(name)) return false;
 	const tokens = tokenize(seg);
 	if (tokens.some((t) => /^-[a-z]*c$/.test(t) || t === "-e" || t === "--exec" || t === "--eval")) return true;
+	// A program handed in on stdin is `-c` with the quotes taken off: `python3 - <<PY` runs whatever the body
+	// holds, and a body is exactly the text the gate refuses to read as argv, so no fact can see into it. The
+	// floor is the only honest answer, and it is the same one `sh -c` already gets.
+	if (hasHeredocBody(seg)) return true;
 	return inPipeline;
 }
 
