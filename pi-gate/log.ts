@@ -47,6 +47,11 @@ export function defaultGuardLogPath(): string {
 	return gateLogFile("guard.jsonl");
 }
 
+/** Where sudden-stop decisions go: separate from permission and malformed-call audits. */
+export function defaultSupervisorLogPath(): string {
+	return gateLogFile("supervisor.jsonl");
+}
+
 export interface GuardLogEntry {
 	ts: string;
 	kind: "malformed-tool-call";
@@ -61,6 +66,19 @@ export interface GuardLogEntry {
 	model?: string;
 	/** Reminders spent in this session, after this one. */
 	reminders: number;
+}
+
+export interface SupervisorLogEntry {
+	ts: string;
+	kind: "sudden-stop";
+	rules: string[];
+	label: string;
+	evidence: string;
+	action: string;
+	turnIndex: number;
+	stopReason?: string;
+	model?: string;
+	continuations: number;
 }
 
 const SECRET_RE =
@@ -85,5 +103,9 @@ export async function reviewLog(path: string, entry: LogEntry): Promise<void> {
 }
 
 export async function guardLog(path: string, entry: GuardLogEntry): Promise<void> {
+	await appendLine(path, JSON.stringify(entry));
+}
+
+export async function supervisorLog(path: string, entry: SupervisorLogEntry): Promise<void> {
 	await appendLine(path, JSON.stringify(entry));
 }

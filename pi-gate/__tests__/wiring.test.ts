@@ -85,14 +85,14 @@ const call = (toolName: string, input: Record<string, unknown>, callId: string):
 const ASK_ALL: unknown = { "*": "ask", path: { "*": "allow" }, bash: { "*": "ask" }, external_directory: "ask" };
 
 /** Boot the real extension on a temp agent dir + project, and start one session. */
-async function boot(permission: unknown = ASK_ALL, guard?: unknown): Promise<{ stub: StubPi; log: { titles: string[] } }> {
+async function boot(permission: unknown = ASK_ALL, guard?: unknown, supervisor?: unknown): Promise<{ stub: StubPi; log: { titles: string[] } }> {
 	fixture = makeFixture();
-	writeGlobalConfig(
-		fixture,
-		guard === undefined
-			? gateDoc(permission)
-			: { gate: { enabled: true, reviewLog: false, promptTimeoutMs: 0, permission, guard } },
-	);
+	const gate: Record<string, unknown> = guard === undefined && supervisor === undefined
+		? gateDoc(permission).gate
+		: { enabled: true, reviewLog: false, promptTimeoutMs: 0, permission };
+	if (guard !== undefined) gate.guard = guard;
+	if (supervisor !== undefined) gate.supervisor = supervisor;
+	writeGlobalConfig(fixture, { gate });
 	clearPolicyCache();
 	const stub = stubPi();
 	piGate(stub.pi);
@@ -333,5 +333,79 @@ describe("the guard runs from the extension's own turn_end handler", () => {
 		expect(shown).toMatch(/rules: .*call-tag/);
 		expect(shown).toMatch(/switched off: tool-name-tag/);
 		expect(shown).toMatch(/mine \*/);
+	});
+});
+
+
+const stalledTurn = (entryId: string, text?: string) => ({
+	...leakedTurn(entryId),
+	message: {
+		...leakedTurn(entryId).message,
+		content: [
+			{ type: "thinking", thinking: "I'll inspect the current writer and then run the tests." },
+			...(text === undefined ? [] : [{ type: "text", text }]),
+		],
+	},
+});
+
+const dualTurn = (entryId: string) => ({
+	...leakedTurn(entryId),
+	message: {
+		...leakedTurn(entryId).message,
+		content: [{ type: "thinking", thinking: "<tool_call>\n<\n</function>\n</tool_call>" }],
+	},
+});
+
+describe("the supervisor runs from the extension's own turn_end handler", () => {
+	it("appends a continuation for thinking without a visible answer", async () => {
+		const { stub } = await boot(ASK_ALL, undefined, { checkShortText: false });
+		const result = (await stub.emit("turn_end", stubCtx(ONCE, { titles: [] }, stub), stalledTurn("s1"))) as {
+			entries?: { type: string; customType: string; content: { text: string }[] }[];
+			continue?: boolean;
+		};
+		expect(result.continue).toBe(true);
+		expect(result.entries?.[0]?.customType).toBe("pi-gate.supervisor-continuation");
+		expect(result.entries?.[0]?.content[0]?.text).toMatch(/Continue from where it left off/);
+		expect(stub.statuses.at(-1)).toMatch(/supervisor: 1 continuation/);
+	});
+
+	it("catches short narration but leaves a final summary alone", async () => {
+		const { stub } = await boot(ASK_ALL, undefined, { checkThinkingOnly: false });
+		const narration = (await stub.emit("turn_end", stubCtx(ONCE, { titles: [] }, stub), stalledTurn("s2", "I'll inspect src/config.ts."))) as { continue?: boolean };
+		expect(narration.continue).toBe(true);
+		const summary = await stub.emit("turn_end", stubCtx(ONCE, { titles: [] }, stub), stalledTurn("s3", "Done: 41 tests pass."));
+		expect(summary).toBeUndefined();
+	});
+
+	it("gives the malformed-call guard precedence", async () => {
+		const { stub } = await boot();
+		const result = (await stub.emit("turn_end", stubCtx(ONCE, { titles: [] }, stub), leakedTurn("s4"))) as { entries?: { customType: string }[] };
+		expect(result.entries?.[0]?.customType).toBe("pi-gate.malformed-tool-call");
+	});
+
+	it("answers /gatec supervisor off and remind for the session", async () => {
+		const { stub, log } = await boot(ASK_ALL, undefined, { checkShortText: false });
+		const command = stub.commands.get("gatec")!;
+		await command.handler("supervisor off", stubCtx(ONCE, log, stub));
+		expect(await stub.emit("turn_end", stubCtx(ONCE, log, stub), stalledTurn("s5"))).toBeUndefined();
+		await command.handler("supervisor remind", stubCtx(ONCE, log, stub));
+		const resumed = await stub.emit("turn_end", stubCtx(ONCE, log, stub), stalledTurn("s6"));
+		expect(resumed).toBeTruthy();
+	});
+
+	it("does not let the supervisor override guard notify", async () => {
+		const { stub, log } = await boot(ASK_ALL, { action: "notify" }, { checkShortText: false });
+		const result = await stub.emit("turn_end", stubCtx(ONCE, log, stub), dualTurn("s7"));
+		expect(result).toBeUndefined();
+		expect(stub.notices.join("\n")).toMatch(/noticed/);
+		expect(stub.notices.join("\n")).not.toMatch(/asked the agent to continue/);
+	});
+
+	it("does not let the supervisor override an exhausted guard budget", async () => {
+		const { stub, log } = await boot(ASK_ALL, { maxReminders: 0 }, { checkShortText: false });
+		const result = await stub.emit("turn_end", stubCtx(ONCE, log, stub), dualTurn("s8"));
+		expect(result).toBeUndefined();
+		expect(stub.notices.join("\n")).toMatch(/reminder budget spent/);
+		expect(stub.notices.join("\n")).not.toMatch(/asked the agent to continue/);
 	});
 });

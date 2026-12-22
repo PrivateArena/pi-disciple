@@ -17,6 +17,12 @@ import {
 } from "./action-vocabulary.ts";
 import { DEFAULT_GUARD_CONFIG, parseGuardConfig, type GuardConfig } from "./guard-section.ts";
 import { DEFAULT_LOOP_CONFIG, parseLoopConfig, type LoopConfig } from "./loop-section.ts";
+import {
+	DEFAULT_SUPERVISOR_CONFIG,
+	parseSupervisorConfig,
+	type PartialSupervisorConfig,
+	type SupervisorConfig,
+} from "./supervisor-section.ts";
 
 export interface GateConfig {
 	enabled: boolean;
@@ -34,6 +40,8 @@ export interface GateConfig {
 	guard: GuardConfig;
 	/** The loop guard (`loop-guard/`): a call the context has already answered. */
 	loop: LoopConfig;
+	/** The sudden-stop supervisor (`supervisor/`): an unfinished answer gets one more turn. */
+	supervisor: SupervisorConfig;
 }
 
 /**
@@ -104,6 +112,7 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 	deny: [],
 	guard: DEFAULT_GUARD_CONFIG,
 	loop: DEFAULT_LOOP_CONFIG,
+	supervisor: DEFAULT_SUPERVISOR_CONFIG,
 };
 
 /**
@@ -157,10 +166,14 @@ export function flattenPermission(permission: GateConfig["permission"]): Permiss
 }
 
 /**
- * A `gate` block as one config file wrote it: every scalar optional, and `guard` partial for the same reason
- * — a file that names one guard knob must not be read as having restated the other eight.
+ * A `gate` block as one config file wrote it: every scalar optional, and `guard`, `loop`, and `supervisor` partial for the same reason
+ * — a file that names one knob must not be read as having restated the others.
  */
-export type PartialGateConfig = Partial<Omit<GateConfig, "guard" | "loop">> & { guard?: Partial<GuardConfig>; loop?: Partial<LoopConfig> };
+export type PartialGateConfig = Partial<Omit<GateConfig, "guard" | "loop" | "supervisor">> & {
+	guard?: Partial<GuardConfig>;
+	loop?: Partial<LoopConfig>;
+	supervisor?: PartialSupervisorConfig;
+};
 
 export interface ParsedGateConfig {
 	config: PartialGateConfig;
@@ -244,6 +257,7 @@ export function parseGateConfig(raw: unknown, where: string): ParsedGateConfig {
 	if (deny.length > 0) config.deny = deny;
 	if (doc.guard !== undefined) config.guard = parseGuardConfig(doc.guard, `${where}: gate.guard`, errors);
 	if (doc.loop !== undefined) config.loop = parseLoopConfig(doc.loop, `${where}: gate.loop`, errors);
+	if (doc.supervisor !== undefined) config.supervisor = parseSupervisorConfig(doc.supervisor, `${where}: gate.supervisor`, errors);
 
 	return { config, entries, grants, deny, errors };
 }

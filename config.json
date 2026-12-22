@@ -64,6 +64,37 @@
       "==example": "\"rules\": [{ \"id\": \"qwen-token\", \"pattern\": \"re:<\\\\|tool_call\\\\|>\", \"advice\": \"Make the call; do not describe it.\" }] · \"disableRules\": [\"tool-name-tag\"] · \"allowPatterns\": [\"re:pi-gate\"]",
       "==log": "hits are appended to <agentDir>/extensions/pi-disciple/logs/guard.jsonl — the file where a false positive is audited, whatever `action` is set to"
     },
+    "supervisor": {
+      "enabled": true,
+      "action": "remind",
+      "maxContinuations": 2,
+      "prompt": "Your previous message stopped before the task was finished. Continue from where it left off. Do not restart, repeat, or merely summarize the work; finish the remaining steps and then give the final result. Do not stop again until the task is complete.",
+      "scanTailChars": 4096,
+      "checkThinkingOnly": true,
+      "checkShortText": true,
+      "shortText": {
+        "maxChars": 180,
+        "maxWords": 0,
+        "requireThinking": false,
+        "requireNarration": true,
+        "minThinkingChars": 0
+      },
+      "disableRules": [],
+      "rules": [],
+      "allowPatterns": [],
+      "stopReasons": ["stop", "length"],
+      "==what": "the sudden-stop supervisor: when an assistant turn ends before its work is finished, append a configurable continuation message and ask Pi for another turn. It runs at turn_end only when the turn completed, no tool result ran, the stop reason is allowed, and no other boundary continuation is already pending",
+      "==action": "remind (default) appends the continuation; continue is an alias for remind; notify reports the hit to the human without continuing; off never looks. A session override through /gatec supervisor wins over the config",
+      "==checkThinkingOnly": "when the message has a non-empty thinking block but no visible text and no tool call, treat the stop as unfinished. Set false or disableRules [thinking-only] to turn off this detector",
+      "==checkShortText": "when visible text is at or below shortText.maxChars and shortText.maxWords, and it matches the narration patterns, treat the stop as unfinished. Narration names the model's own pending work (\"I'll inspect\", \"Reading the config\", \"Now I need\"); a bare sentence-opening Next/Now/First/Then is not narration, because prose for the human opens that way too. A final-answer veto prevents a brief summary from being chased, and a message ending in \"?\" or carrying \"let me know\" is read as a turn that ended on purpose. Set requireThinking true to require a thinking block, or requireNarration false to allow any short text",
+      "==shortText": "maxChars and maxWords are independent limits; zero disables that limit. If both are zero the short-text detector cannot fire. minThinkingChars ignores short-text hits when a thinking block is shorter than that many characters; zero disables the check. finalPatterns and narrationPatterns are optional: unset uses the built-in lists, and an explicit empty finalPatterns list disables the final-answer veto",
+      "==budget": "maxContinuations is per session and a real tool call refills it. The budget stops a false-positive detector from keeping the run alive forever; raise it or run /gatec supervisor reset when appropriate",
+      "==rules": "extra pattern detectors: { id, pattern, label?, advice? }. Patterns use the same glob or re: dialect as gate.guard. Built-in detectors are selected by checkThinkingOnly and checkShortText, or switched off by id in disableRules. Lists concatenate across global and project files",
+      "==allowPatterns": "a match here vetoes every supervisor detector for that message. Use this when a short narrative answer is intentional for the current task",
+      "==stopReasons": "provider stop reasons eligible for supervision. The default is stop and length; an empty list disables all supervisor detections",
+      "==session": "run /gatec supervisor for status, off, notify, remind, continue, disable <rule-id>, enable <rule-id>, reset, or default. These controls are session-only; durable tuning belongs in this block",
+      "==log": "hits are appended to <agentDir>/extensions/pi-disciple/logs/supervisor.jsonl, including the detector ids, evidence, action, and continuation count"
+    },
     "loop": {
       "enabled": true,
       "maxRepeats": 2,

@@ -24,6 +24,8 @@ export interface GuardTurnDeps {
 	guardLog?: typeof guardLog;
 	logPath?: () => string;
 	now?: () => Date;
+	/** Called when a hit was handled but no continuation was returned (notify or budget spent). */
+	onHandled?: (handled: boolean) => void;
 }
 
 /**
@@ -74,6 +76,7 @@ export function guardTurnEnd(event: TurnEndEvent, ctx: ExtensionContext, state: 
 	if (action === "off") return undefined;
 	if (event.outcome !== "completed") return undefined;
 	if (event.toolResults.length > 0) return undefined;
+	if (event.continue || event.context?.pendingMessages?.length > 0 || event.context?.canContinue === true) return undefined;
 	const message = event.message;
 	if (message.role !== "assistant") return undefined;
 	if (!REMINDABLE_STOP_REASONS.has(message.stopReason)) return undefined;
@@ -90,6 +93,7 @@ export function guardTurnEnd(event: TurnEndEvent, ctx: ExtensionContext, state: 
 
 	const budget = state.budget;
 	const spend = action === "remind" && budget.reminders < config.maxReminders;
+	if (!spend) deps.onHandled?.(true);
 	budget.last = { rules: hit.rules, label: hit.label };
 	if (spend) {
 		budget.reminders++;
@@ -125,6 +129,7 @@ export function guardTurnEnd(event: TurnEndEvent, ctx: ExtensionContext, state: 
 	}
 
 	const entries: SessionBoundaryDraft[] = [
+		...(event.entries ?? []),
 		{
 			type: "custom_message",
 			customType: GUARD_MESSAGE_TYPE,

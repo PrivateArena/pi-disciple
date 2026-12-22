@@ -13,6 +13,7 @@ pi harness events ──> pi-gate/index.ts ──> handle.ts ──> inspect(ext
 tool_call ───────────> pi-gate/index.ts ──> loop-guard/ (identity · effect · ledger) ──> block a duplicate read
 shell tool_call ─────> inspect.ts ──> pattern/shell-segmentation (split commands) ──> pattern/shell-syntax (words vs data) ──> path-spellings
 turn_end ───────────> output-guard/turn-end-pipeline ──> detection ──> detectors/* ──> reminder message
+turn_end ───────────> supervisor/turn-end-pipeline ──> sudden-stop detectors ──> continuation message
 grant accepted ─────> grants.ts (session array | file write, locked) ──> policy-loading re-read
 pi.registerTool(subagent) ──> run.ts ──> child.ts (AgentSession + shims) ──> ceiling-clock ──> ceiling dialog (run menu \| session menu)
 child tool call ────> shim.execute() ──> parent ExtensionToolContext.executeTool() ──> (back to tool_call above)
@@ -27,11 +28,13 @@ pi-disciple/
   pi-gate/
     index.ts  handle.ts  inspect.ts  network.ts  prompt.ts  grants.ts  log.ts  config-file.ts  ordered-unique.ts
     schema.ts  match.ts  policy.ts  guard.ts        facades: re-export the sub-packages, no logic
-    config-contract/        parsed config sections + shared vocabularies (8 files)
+    supervisor.ts   facade for the sudden-stop supervisor
+    config-contract/        parsed config sections + shared vocabularies (9 files)
     loop-guard/             the duplicate-call guard: call identity, effect, per-actor ledger (4 files)
     pattern/                regex / glob / path / shell text primitives: segmentation, words-vs-data, commands (9 files)
     policy-resolution/      Rule/Policy/Decision types, loading, evaluation, grant offers (6 files)
     output-guard/           turn_end malformed-call detection + detectors/ (12 files)
+    supervisor/             turn_end sudden-stop detection + continuation budget (6 files)
     render/text.ts          dialog/footer text
   pi-subagent/
     index.ts  run.ts  child.ts  child-request.ts  child-messages.ts  call-text.ts  final-report.ts  shims.ts  roles.ts
@@ -39,11 +42,11 @@ pi-disciple/
     model-override.ts  sampling.ts  report-budget.ts  report-prompt.ts  report-tail.ts  run-guard.ts  stop-api.ts  stop-dialog.ts  run-exit.ts
     reasoning.ts  streaming.ts  context-usage.ts  context-pool.ts
     budget/  card/  transcript/  config-contract/                                (17 files)
-  verification/  .scratch/     10 live .mjs RPC/TUI probes + `stop-client.ts` (a stop-API client) (not in `npm test`); plan doc + .py helper; `temp-sandbox.mjs` (a probe's temp folder, deleted on exit)
+  verification/  .scratch/     13 live .mjs RPC/TUI probes + `stop-client.ts` (a stop-API client) (not in `npm test`); plan doc + .py helper; `temp-sandbox.mjs` (a probe's temp folder, deleted on exit)
   test/          `temp-sandbox.ts` (the one place a test makes a folder on disk), `sandbox-folders.ts` (where they live, how a stale one is recognised), `sandbox-teardown.ts` (the run's last word), `temp-sandbox.test.ts` (the guard)
 ```
 
-Scopes: `pi-gate` 69 files (13 root, 40 subsystem, 16 tests), `pi-subagent` 70 (30 root, 17 subsystem, 23 tests), other 1. Both are over the 60 mark, so both are candidates for their own overview file.
+Scopes: `pi-gate` 78 files (14 root, 47 subsystem, 17 tests), `pi-subagent` 70 (30 root, 17 subsystem, 23 tests), other 1. Both are over the 60 mark, so both are candidates for their own overview file.
 
 ## Component Roles
 
@@ -51,7 +54,7 @@ Scopes: `pi-gate` 69 files (13 root, 40 subsystem, 16 tests), `pi-subagent` 70 (
 
 | File / Module | Role | LOC | Key Exports (with signatures) |
 |---|---|---|---|
-| pi-gate/index.ts | Extension entry: registers `--no-gate` flag, `/gatec`, the footer, and all six event handlers. | ~430 | `piGate(pi: ExtensionAPI)` |
+| pi-gate/index.ts | Extension entry: registers `--no-gate` flag, `/gatec`, the footer, and all six event handlers. | ~530 | `piGate(pi: ExtensionAPI)` |
 | pi-gate/handle.ts | The permission pipeline for one `tool_call`: hard-deny → policy → allow-all → ask → apply grant → log; queues a rule's own `message` as advice on the result of a call it decided. | ~395 | `handleToolCall(event, ctx, state: GateState, deps?: GateDeps): Promise<ToolCallEventResult \| undefined>`; `attachNote(event: ToolResultEvent, notes: PendingNotes): ToolResultEventResult \| undefined`; `observeSubagentCall(state, event): void`; `subagentOwner(state, parentToolCallId?): {role, task} \| undefined`; `setAllowAll(state, allowAll: AllowAll): void`; `interface GateNote {source:"user"|"policy", text, rule?}`; `PendingNotes = Map<string, GateNote[]>`; `rememberNote(notes, callId, note: GateNote): void`; `noteText(note): string`; `ruleAdvice(decision): GateNote[]`; `NOTES_PER_CALL_LIMIT` |
 | pi-gate/inspect.ts | Turns a tool call into `Facts` (surfaces, path spellings, shell segments, hosts) via per-surface extractors. A path fact comes only from a word the shell passes on or opens — never from text the command carries. | ~300 | `extract(toolName, input: Record<string,unknown> \| undefined, cwd, call: {callId, parentCallId?}): Facts`; `shellSegments(facts): string[]`; `isShellTool(toolName): boolean`; `segmentEnvPrefix(seg): string[]`; `redirectTargets(seg): string[]`; `hasOutputRedirect(seg): boolean`; `looksLikePath(token): boolean`; `NON_LOCATING_COMMANDS`; `PATTERN_ARG_COMMANDS` |
 | pi-gate/network.ts | Egress facts: parse a host out of any token spelling, decide loopback/metadata, match domain rules. | ~390 | `parseNetworkTarget(token): NetworkTarget \| undefined`; `networkTargets(seg, cwd): string[]`; `hostDomainMatches(pattern, host): boolean`; `canonicalIpv4(value): string \| undefined`; `isMetadataEndpoint(host): boolean` |
@@ -64,6 +67,8 @@ Scopes: `pi-gate` 69 files (13 root, 40 subsystem, 16 tests), `pi-subagent` 70 (
 | pi-gate/policy.ts | Facade over `policy-resolution/`, keeps module-level re-exports. | ~32 | no exports declared; `export * from "./policy-resolution/*"` |
 | pi-gate/match.ts | Facade over `pattern/` + `render/`. | ~22 | no exports declared; `export * from "./pattern/*"` |
 | pi-gate/guard.ts | Facade over `output-guard/`; doc-only prose explaining the guard. | ~38 | no exports declared; `export * from "./output-guard/*"` |
+| pi-gate/supervisor.ts | Facade over `supervisor/`; sudden-stop detectors, continuation budget, and `turn_end` pipeline. | ~20 | `export * from "./supervisor/*"` |
+| pi-gate/config-contract/supervisor-section.ts | Parse/merge the `gate.supervisor` section, including built-in detector flags, short-text limits, custom rules, vetoes, and continuation budget. | ~300 | `parseSupervisorConfig`; `mergeSupervisorConfigs`; `DEFAULT_SUPERVISOR_CONFIG` |
 | pi-gate/policy-resolution/call-decision.ts | The decision vocabulary: every interface the pipeline passes around. | ~170 | `interface Rule extends PermissionEntry`; `interface Policy`; `interface FactCheck`; `interface GrantOffer`; `interface Decision`; `type Stage = "command"\|"location"\|"network"`; `isLocationSurface(surface): boolean`; `isNetworkSurface(surface): boolean` |
 | pi-gate/policy-resolution/fact-evaluation.ts | Core evaluator: facts → per-fact rule match → stage decisions → one call action. | ~301 | `evaluate(facts: Facts, policy: Policy): Decision`; `evaluateCall(toolName, input, cwd, call, policy): Decision`; `decideCall(stages, policy): {action, matched?}`; `isFullyDenied(toolName, policy): boolean`; `hiddenTools(toolNames, policy): string[]`; `recomputeActive(toolNames, policy): string[]` |
 | pi-gate/policy-resolution/policy-loading.ts | Build a `Policy` from builtin + global + project + grants layers, cached by file mtime. | ~203 | `loadPolicy(cwd, trusted, agentDir): Policy`; `buildPolicy({cwd, trusted, agentDir, globalFile, projectFile}): Policy`; `withSessionGrants(policy, grants: readonly GrantRule[]): Policy`; `resolveConfigPaths(cwd, trusted, agentDir?): {globalFile, projectFile}`; `clearPolicyCache(): void` |
@@ -104,7 +109,7 @@ Scopes: `pi-gate` 69 files (13 root, 40 subsystem, 16 tests), `pi-subagent` 70 (
 | pi-gate/output-guard/guard-limits.ts | Tuning constants and the guarded message type id. | ~28 | `GUARD_MESSAGE_TYPE`, `REMINDABLE_STOP_REASONS`, `THINKING_TAIL_CHARS`, `JSON_CANDIDATE_LIMIT`, `THINKING_RULE_ID` |
 | pi-gate/output-guard/reminder-copy.ts | The reminder/notice text a detected call produces. | ~25 | `reminderText(hit: GuardHit, truncated: boolean): string`; `guardNotice(hit, action: GuardAction): string` |
 | pi-gate/render/text.ts | Markdown-safe text for dialogs and footer. | ~41 | `codeSpan(value): string`; `shorten(value, maxChars): string`; `displaySnippet(value, maxChars): string` |
-| pi-gate/__tests__/ (16 files) | Vitest suites: unit + `wiring.test.ts` boots the real extension against a fake `ExtensionAPI`; `stages.test.ts` asserts stage behaviour; `shell-syntax.test.ts` and `shell-facts.test.ts` pin words-vs-data; `false-positive-calls.test.ts` re-runs the 23 calls a real session had blocked (fixture `__tests__/fixtures/transcript-blocks.json`) and fails if any of the 20 prose-shaped ones is denied again or any of the 3 real scans is not. | ~3.4k | n/a |
+| pi-gate/__tests__/ (17 files) | Vitest suites: unit + `wiring.test.ts` boots the real extension against a fake `ExtensionAPI`; `stages.test.ts` asserts stage behaviour; `shell-syntax.test.ts` and `shell-facts.test.ts` pin words-vs-data; `false-positive-calls.test.ts` re-runs the 23 calls a real session had blocked (fixture `__tests__/fixtures/transcript-blocks.json`) and fails if any of the 20 prose-shaped ones is denied again or any of the 3 real scans is not. | ~3.4k | n/a |
 
 ### pi-subagent (delegation tool)
 
@@ -158,12 +163,13 @@ Scopes: `pi-gate` 69 files (13 root, 40 subsystem, 16 tests), `pi-subagent` 70 (
 | File / Module | Role | LOC | Key Exports |
 |---|---|---|---|
 | package.json | Workspace root: `pi.extensions`, peer deps on the pi runtime, vitest/tsc scripts; ships the root `config.json`. | 33 | n/a |
-| config.json | The shipped default document (both `gate` and `subagent` sections), spelling out every configurable key including `requireFinalReport`, `continueCutReport`, `debugLog`/`debugLogDir`, `gate.loop` and the parallel block (`parallel`/`maxConcurrent`/`poolTokens`/`minChildContextTokens`), seeded to `<agentDir>/extensions/pi-disciple/config.json` on a clean install by `pi-gate/index.ts`. | ~247 | n/a |
+| config.json | The shipped default document (both `gate` and `subagent` sections), spelling out every configurable key including `requireFinalReport`, `continueCutReport`, `debugLog`/`debugLogDir`, `gate.loop`, `gate.supervisor`, and the parallel block (`parallel`/`maxConcurrent`/`poolTokens`/`minChildContextTokens`), seeded to `<agentDir>/extensions/pi-disciple/config.json` on a clean install by `pi-gate/index.ts`. | ~300 | n/a |
 | tsconfig.json | strict, `noEmit`, `verbatimModuleSyntax`, `erasableSyntaxOnly` — type-only cross-extension imports are provably erased. | 20 | n/a |
 | verification/rpc-gate-dialog.mjs | Drive `pi --mode rpc` with pi-gate loaded; assert the real dialog and its answers. | ~98 | script |
 | verification/rpc-subagent-gate.mjs | Assert a child's tool call raises the gate dialog **in the parent**. | ~60 | script |
 | verification/rpc-ceiling-dialog.mjs | Assert the ceiling dialog appears and grants extend the run. | ~115 | script |
-| verification/guard-turn-end.mjs | Live check that `gate.guard` keeps a run alive after a text-form tool call. | ~141 | script |
+| verification/guard-turn-end.mjs | Live check that `gate.guard` keeps a run alive after a text-form tool call. The supervisor is pinned off so it measures the guard alone. |
+| verification/supervisor-turn-end.mjs | Live check that `gate.supervisor` continues a run that stopped on a thinking-only answer, and stays out when switched off. | ~141 | script |
 | verification/rpc-loop-guard.mjs | Live check that `gate.loop` answers a repeated read-only call from the context instead of running it. | ~75 | script |
 | verification/role-sampling-wire.mjs | Live check that a role's `sampling` reaches the child's HTTP request body. | ~213 | script |
 | verification/tui-card.mjs, probe-subagent-render.mjs | What pi's terminal component actually draws for a subagent call. | ~74 / ~131 | script |
@@ -191,6 +197,7 @@ pi event                pi-gate handler                            result
                             done ──>  reviewLog(JSONL, redacted)
   tool_result      ──>  attachNote ──>  notes pending for the next call
   turn_end         ──>  guardTurnEnd ── detect ──> GuardHit ──>   notify message | injected reminder (keeps run alive)
+  turn_end         ──>  superviseTurnEnd ──> thinking-only / short-text / custom rules ──> continuation custom_message + continue
 
 pi-subagent                direction
   model ── tool "subagent(role, task)" ──> runChild ── child AgentSession (0 extensions)
@@ -219,7 +226,7 @@ pi-subagent                direction
 
 ## Key Architectural Patterns
 
-1. **Facade modules**: `schema.ts`, `match.ts`, `policy.ts`, `guard.ts` contain no logic, only `export *` of their sub-package. Tests and `pi-subagent` keep importing the old paths; nothing in a sub-package imports its facade, so there is no cycle.
+1. **Facade modules**: `schema.ts`, `match.ts`, `policy.ts`, `guard.ts`, `supervisor.ts` contain no logic, only `export *` of their sub-package. Tests and `pi-subagent` keep importing the old paths; nothing in a sub-package imports its facade, so there is no cycle.
 2. **Type-only cross-extension coupling**: `pi-subagent` imports `../pi-gate/schema.ts` with `import type` only. `verbatimModuleSyntax` + `erasableSyntaxOnly` make the erasure verifiable, so deleting `pi-gate` leaves `subagent` running with defaults.
 3. **Mirrored, not shared, parsers**: `pi-subagent/config-contract/*` is a deliberate copy of the gate's readers, kept honest by `pi-subagent/__tests__/config-parity.test.ts` — ownership boundary over DRY.
 4. **Facts → stages → one action**: `extract()` produces surface-tagged facts; `buildStages` groups them into `command` / `location` / `network` questions; `decideCall` takes the most restrictive stage. Within one fact the LAST rule that matches wins (ladder order, then file order). The one brake: across layers a rule cannot release a `deny` unless it refines it (`refines`: the exact call, the same head and longer, or the same shape and more) — so a `find *` grant cannot soften a `find / *` deny, and a folder-wide allow cannot swallow a `*.env` deny. `gate.deny` is checked before all of it.
@@ -248,6 +255,7 @@ rule about a *sentence*. `false-positive-calls.test.ts` re-runs the shape of the
 | Add a config key, or change precedence / defaults | pi-gate/policy-resolution/policy-loading.ts (`buildPolicy`, `orderRules`, `fallbackRulesFor`), config-contract/gate-section.ts, pi-gate/config-contract/tolerant-parse.ts, mirror pi-subagent/config-contract/* |
 | Change the permission dialog (options, wording, timeouts) | pi-gate/prompt.ts (`optionLabels`, `ask`, `blockReason`), pi-gate/handle.ts (`handleToolCall`), pi-gate/render/text.ts |
 | Add a new output-guard detector | pi-gate/output-guard/guard-rule.ts (interface), pi-gate/output-guard/detectors/*.ts as a template, pi-gate/output-guard/rule-registry.ts, pi-gate/config-contract/guard-section.ts (rule id list) |
+| Add a sudden-stop detector or change its false-positive controls | pi-gate/supervisor/detection.ts, pi-gate/config-contract/supervisor-section.ts, `gate.supervisor` in config.json, tests in pi-gate/__tests__/supervisor.test.ts |
 | Change what the child is told about its own report | pi-subagent/prompt.ts (the two rules the child gets), pi-subagent/call-text.ts (what a written-out call looks like), pi-subagent/final-report.ts (what happens anyway), pi-subagent/report-tail.ts (what counts as "the provider stopped early", and what is deliberately left alone) |
 | Change how a report reaches the *next* child, or what the human may tell a child about reporting | pi-subagent/run.ts (`report:` path, always-spill, the `NOT WRITTEN` line), pi-subagent/transcript/report-spill.ts (its header, its `.tmp` rename, its byte count), pi-subagent/transcript/retention.ts (how long the path resolves), `subagent.reportPromptTemplate` + pi-subagent/report-prompt.ts (the human's own rules), pi-subagent/delegation.ts (the hand-off line) · **reading a report is an `external_directory` question outside the cwd: `==reportFile.read` in config.json is the grant a human writes, which nothing in code hardcodes** |
 | Change the subagent's debug log, its dir or its retention | pi-subagent/transcript/turn-log.ts, `subagent.debugLog`/`.debugLogDir` in config.json, `pi-subagent/config-file.ts` |
@@ -291,4 +299,5 @@ rule about a *sentence*. `false-positive-calls.test.ts` re-runs the shape of the
 | `npm run typecheck` | `tsc --noEmit` over `pi-gate/**`, `pi-subagent/**` |
 | `node verification/rpc-gate-dialog.mjs` | Live `pi --mode rpc` probe of the real dialog |
 | `node verification/rpc-loop-guard.mjs` | Live probe: three identical read-only calls, the third answered from the context |
+| `node verification/supervisor-turn-end.mjs` | Live probe: a thinking-only `stop` message gets one continuation turn; with `gate.supervisor.enabled=false` the run still settles |
 | `pi` with this repo on the extension path | Load both extensions (`pi.extensions` in package.json) |

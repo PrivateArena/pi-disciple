@@ -61,8 +61,11 @@ function makeAgentDir() {
 	const dir = makeTemp("pi-guard-agent-");
 	const ext = join(dir, "extensions", "pi-gate");
 	mkdirSync(ext, { recursive: true });
-	for (const file of readdirSync(join(REPO, "pi-gate"))) {
-		if (file.endsWith(".ts") && !file.startsWith("__")) symlinkSync(join(REPO, "pi-gate", file), join(ext, file));
+	for (const entry of readdirSync(join(REPO, "pi-gate"), { withFileTypes: true })) {
+		if (entry.name.startsWith("__")) continue;
+		if (entry.isFile() && entry.name.endsWith(".ts")) symlinkSync(join(REPO, "pi-gate", entry.name), join(ext, entry.name));
+		// Sub-packages are imported by relative path, so they must travel with the entry file.
+		if (entry.isDirectory()) symlinkSync(join(REPO, "pi-gate", entry.name), join(ext, entry.name));
 	}
 	writeFileSync(
 		join(dir, "models.json"),
@@ -87,8 +90,12 @@ async function probe(guard) {
 	requests = [];
 	turns = 0;
 	const dir = makeAgentDir();
-	const config = { gate: { enabled: true, permission: { "*": "allow" }, ...(guard === undefined ? {} : { guard }) }, subagent: { enabled: false } };
-	writeFileSync(join(dir, "extensions", "pi-gate", "config.json"), JSON.stringify(config, null, 2));
+	// The supervisor is pinned off: this probe measures `gate.guard` alone, and its leaked-call text
+	// ("Let me read that." + markup) is short enough that the supervisor would otherwise chase it too.
+	const config = { gate: { enabled: true, permission: { "*": "allow" }, ...(guard === undefined ? {} : { guard }), supervisor: { enabled: false } }, subagent: { enabled: false } };
+	// The shared config file lives under the package slug, not under either extension's folder.
+	mkdirSync(join(dir, "extensions", "pi-disciple"), { recursive: true });
+	writeFileSync(join(dir, "extensions", "pi-disciple", "config.json"), JSON.stringify(config, null, 2));
 	process.env.PI_CODING_AGENT_DIR = dir;
 
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });

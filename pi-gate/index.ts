@@ -32,6 +32,10 @@ import { builtinRuleIds } from "./output-guard/rule-registry.ts";
 import { createGuardBudget, refillGuardBudget, resetGuardCounters, resetGuardSession } from "./output-guard/session-budget.ts";
 import { createLoopGuardState, loopStatusLines, noteWorldChanged, observeCall, resetLoopGuard } from "./loop-guard/loop-guard.ts";
 import { effectiveGuardAction, guardTurnEnd, type GuardTurnState } from "./output-guard/turn-end-pipeline.ts";
+import { activeSupervisorRuleIds } from "./supervisor/detection.ts";
+import { createSupervisorBudget, refillSupervisorBudget, resetSupervisorCounters, resetSupervisorSession } from "./supervisor/session-budget.ts";
+import { effectiveSupervisorAction, superviseTurnEnd, type SupervisorTurnState } from "./supervisor/turn-end-pipeline.ts";
+import { SUPERVISOR_BUILTIN_RULE_IDS } from "./config-contract/supervisor-section.ts";
 import { ALLOW_ALL_WINDOW_MINUTES, ALLOW_ALL_WINDOW_MS, type AllowAll } from "./policy-resolution/override-mode.ts";
 import { DEFAULT_GATE_CONFIG } from "./config-contract/gate-section.ts";
 import { GUARD_BUILTIN_RULE_IDS } from "./config-contract/guard-section.ts";
@@ -45,6 +49,7 @@ export default function piGate(pi: ExtensionAPI) {
 	const subagentCalls = new Map<string, { role: string; task: string }>();
 	const pendingNotes: PendingNotes = new Map();
 	const guardBudget = createGuardBudget();
+	const supervisorBudget = createSupervisorBudget();
 	/** The loop guard's per-actor memory: the session's own calls, plus one ledger per child run. */
 	const loopState = createLoopGuardState();
 	let offForSession = false;
@@ -100,8 +105,9 @@ export default function piGate(pi: ExtensionAPI) {
 		const on = !disabled() && policy?.config.enabled !== false;
 		if (!on) return ctx.ui.setStatus("pi-gate", "gate: off");
 		const nudged = guardBudget.reminders > 0 ? ` · guard: ${guardBudget.reminders} reminder(s)` : "";
+		const supervised = supervisorBudget.continuations > 0 ? ` · supervisor: ${supervisorBudget.continuations} continuation(s)` : "";
 		const looped = loopState.blocked > 0 ? ` · loop: ${loopState.blocked} duplicate call(s) blocked` : "";
-		const base = `gate: on · ${policy?.files.length ?? 0} file(s)${nudged}${looped}`;
+		const base = `gate: on · ${policy?.files.length ?? 0} file(s)${nudged}${supervised}${looped}`;
 		if (!allowAll) return ctx.ui.setStatus("pi-gate", base);
 		const mode = allowAll.until === null ? "allow-everything: session" : `allow-everything: ${Math.max(0, Math.round((allowAll.until - Date.now()) / 1000))}s`;
 		ctx.ui.setStatus("pi-gate", `${base} · ${mode}`);
@@ -130,6 +136,11 @@ export default function piGate(pi: ExtensionAPI) {
 		policy: refresh(ctx),
 		toolNames: new Set(pi.getActiveTools().map((name) => name.toLowerCase())),
 		budget: guardBudget,
+	});
+
+	const supervisorState = (ctx: ExtensionContext): SupervisorTurnState => ({
+		policy: refresh(ctx),
+		budget: supervisorBudget,
 	});
 
 	/** One block about the guard for `/gatec status`: what it does, what it saw, which rules are live. */
@@ -202,6 +213,78 @@ export default function piGate(pi: ExtensionAPI) {
 		);
 	};
 
+	/** One block about the sudden-stop supervisor for `/gatec status`. */
+	const supervisorStatusLine = (ctx: ExtensionContext): string => {
+		const current = policy ?? refresh(ctx);
+		const supervisor = current.config.supervisor;
+		const action = effectiveSupervisorAction(supervisor, supervisorBudget);
+		const overridden = supervisorBudget.action !== undefined && supervisorBudget.action !== supervisor.action ? ` (session override of "${supervisor.action}")` : "";
+		const off = [...supervisor.disableRules, ...supervisorBudget.disabled];
+		const problems = current.errors.filter((error) => error.includes("gate.supervisor"));
+		return [
+			`supervisor: ${action === "off" ? "off" : `${action}${overridden}`}`,
+			`continuations: ${supervisorBudget.continuations}/${supervisor.maxContinuations} (refilled by a real tool call, or by /gatec supervisor reset)`,
+			supervisorBudget.last ? `last: ${supervisorBudget.last.label} (${supervisorBudget.last.rules.join(", ")})` : "last: nothing caught",
+			`rules: ${activeSupervisorRuleIds(supervisor, supervisorBudget.disabled).join(", ") || "none"}`,
+			`short text: ${supervisor.checkShortText ? `maxChars=${supervisor.shortText.maxChars}, maxWords=${supervisor.shortText.maxWords}, requireThinking=${supervisor.shortText.requireThinking}, requireNarration=${supervisor.shortText.requireNarration}` : "off"}`,
+			off.length ? `switched off: ${off.join(", ")}` : "",
+			supervisor.rules.length ? `configured rules: ${supervisor.rules.map((rule) => `${rule.id} ${rule.pattern}`).join(" · ")}` : "",
+			supervisor.allowPatterns.length ? `vetoes: ${supervisor.allowPatterns.join(" · ")}` : "",
+			problems.length ? `supervisor config problems:\n${problems.map((error) => `  · ${error}`).join("\n")}` : "",
+		]
+			.filter(Boolean)
+			.join("\n");
+	};
+
+	/** `/gatec supervisor …`: session-only controls for a false positive or a one-off rescue. */
+	const supervisorCommand = async (parts: string[], ctx: ExtensionContext): Promise<void> => {
+		const current = policy ?? refresh(ctx);
+		const verb = (parts[0] ?? "status").toLowerCase();
+		if (verb === "off" || verb === "notify" || verb === "remind" || verb === "continue") {
+			supervisorBudget.action = verb === "continue" ? "remind" : verb;
+			ctx.ui.notify(`[gate] supervisor is "${supervisorBudget.action}" for this session (${supervisorBudget.continuations} continuation(s) already spent)`, "info");
+			return;
+		}
+		if (verb === "disable" || verb === "enable") {
+			const id = parts[1]?.trim();
+			const knownRule = (ruleId: string): boolean =>
+				(SUPERVISOR_BUILTIN_RULE_IDS as readonly string[]).includes(ruleId) || current.config.supervisor.rules.some((rule) => rule.id === ruleId);
+			if (!id) {
+				ctx.ui.notify(`/gatec supervisor ${verb} <rule-id> — built-in rules: ${SUPERVISOR_BUILTIN_RULE_IDS.join(", ")}`, "warning");
+				return;
+			}
+			if (!knownRule(id)) {
+				ctx.ui.notify(`[gate] no supervisor rule named "${id}" — /gatec supervisor lists the ones there are`, "warning");
+				return;
+			}
+			if (verb === "disable") supervisorBudget.disabled.add(id);
+			else supervisorBudget.disabled.delete(id);
+			ctx.ui.notify(`[gate] supervisor rule ${id} ${verb === "disable" ? "off" : "on"} for this session`, "info");
+			return;
+		}
+		if (verb === "reset") {
+			resetSupervisorCounters(supervisorBudget);
+			ctx.ui.notify("[gate] supervisor continuation budget cleared", "info");
+			return;
+		}
+		if (verb === "default") {
+			resetSupervisorSession(supervisorBudget);
+			ctx.ui.notify("[gate] supervisor session overrides cleared (the config file is back in charge)", "info");
+			return;
+		}
+		await ctx.ui.editor(
+			"/gatec supervisor",
+			[
+				supervisorStatusLine(ctx),
+				"",
+				"/gatec supervisor off|notify|remind|continue — what to do about a sudden stop, for this session only",
+				"/gatec supervisor disable|enable <rule-id> — switch one detector, for this session only",
+				"/gatec supervisor reset — refill the continuation budget",
+				"/gatec supervisor default — drop every session override",
+			].join("\n"),
+		);
+	};
+
 	const state = (ctx: ExtensionContext): GateState => ({
 		// Reload per call: `loadPolicy` is mtime-stamped, so config edits apply without a restart (step 5).
 		policy: refresh(ctx),
@@ -222,6 +305,7 @@ export default function piGate(pi: ExtensionAPI) {
 		subagentCalls.clear();
 		pendingNotes.clear();
 		resetGuardSession(guardBudget);
+		resetSupervisorSession(supervisorBudget);
 		resetLoopGuard(loopState);
 		allowAll = undefined;
 		if (allowAllTimer) clearTimeout(allowAllTimer);
@@ -246,6 +330,7 @@ export default function piGate(pi: ExtensionAPI) {
 		subagentCalls.clear();
 		pendingNotes.clear();
 		resetGuardSession(guardBudget);
+		resetSupervisorSession(supervisorBudget);
 		resetLoopGuard(loopState);
 		allowAll = undefined;
 		if (allowAllTimer) clearTimeout(allowAllTimer);
@@ -280,7 +365,10 @@ export default function piGate(pi: ExtensionAPI) {
 		if (disabled()) return;
 		const result = await handleToolCall(event, ctx, gateState);
 		// The model made a call that worked: the guard's budget is for the trouble it is in, not for the run.
-		if (!result?.block) refillGuardBudget(guardBudget);
+		if (!result?.block) {
+			refillGuardBudget(guardBudget);
+			refillSupervisorBudget(supervisorBudget);
+		}
 		return result;
 	});
 
@@ -295,7 +383,17 @@ export default function piGate(pi: ExtensionAPI) {
 	// The footer follows it, because "why did it keep going?" is asked while the run is still going.
 	pi.on("turn_end", (event, ctx) => {
 		if (disabled()) return;
-		const result = guardTurnEnd(event, ctx, guardState(ctx));
+		let guardHandled = false;
+		const guardResult = guardTurnEnd(event, ctx, guardState(ctx), {
+			onHandled: (handled) => {
+				guardHandled = handled;
+			},
+		});
+		if (guardResult || guardHandled) {
+			footer(ctx);
+			return guardResult;
+		}
+		const result = superviseTurnEnd(event, ctx, supervisorState(ctx));
 		footer(ctx);
 		return result;
 	});
@@ -309,7 +407,7 @@ export default function piGate(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("gatec", {
-		description: "Permission gate: status | grants | reload | allow [off|5min|session] | guard [off|notify|remind|disable <rule>|enable <rule>|reset|default] | loop [off|on|reset] | reset grants [project|global] | off | on",
+		description: "Permission gate: status | grants | reload | allow [off|5min|session] | guard [off|notify|remind|disable <rule>|enable <rule>|reset|default] | supervisor [off|notify|remind|continue|disable <rule>|enable <rule>|reset|default] | loop [off|on|reset] | reset grants [project|global] | off | on",
 		async handler(args: string, ctx: ExtensionContext) {
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			const sub = (parts[0] ?? "status").toLowerCase();
@@ -358,6 +456,10 @@ export default function piGate(pi: ExtensionAPI) {
 			}
 			if (sub === "guard") {
 				await guardCommand(parts.slice(1), ctx);
+				return;
+			}
+			if (sub === "supervisor") {
+				await supervisorCommand(parts.slice(1), ctx);
 				return;
 			}
 			if (sub === "loop") {
@@ -417,6 +519,7 @@ export default function piGate(pi: ExtensionAPI) {
 				`allow-everything: ${!allowAll ? "off" : allowAll.until === null ? "on for this session" : `on for ${Math.max(0, Math.round((allowAll.until - Date.now()) / 1000))}s`} (absolute: no call reaches the dialog; only a \`deny\` rule or a \`gate.deny\` entry still blocks)`,
 				`hidden tools: ${[...hiddenByGate].join(", ") || "none"}`,
 				guardStatusLine(ctx),
+				supervisorStatusLine(ctx),
 				...loopStatusLines(loopState, current.config.loop),
 				`rules: ${current.rules.length} · visible tools: ${recomputeActive(tools, current).length}/${tools.length}`,
 				`bash surface: ${JSON.stringify(current.config.permission.bash ?? DEFAULT_GATE_CONFIG.permission.bash)}`,

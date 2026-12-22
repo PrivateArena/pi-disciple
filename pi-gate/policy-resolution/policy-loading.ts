@@ -9,6 +9,7 @@ import { type Action, type GrantRule, type PermissionEntry, SCOPE_PRECEDENCE, ty
 import { DEFAULT_GATE_CONFIG, type GateConfig, type PartialGateConfig, flattenPermission, parseGateConfig } from "../config-contract/gate-section.ts";
 import { type GuardConfig, mergeGuardConfigs } from "../config-contract/guard-section.ts";
 import { type LoopConfig, mergeLoopConfigs } from "../config-contract/loop-section.ts";
+import { type PartialSupervisorConfig, mergeSupervisorConfigs } from "../config-contract/supervisor-section.ts";
 import { configFileMtime, getGlobalConfigFile, getProjectConfigFile, isMissingFileRead, readConfigFile } from "../config-file.ts";
 import { protectedPathGlobs } from "../pattern/protected-locations.ts";
 import { type Policy, type Rule, isLocationSurface, isNetworkSurface } from "./call-decision.ts";
@@ -62,6 +63,8 @@ function buildPolicy(o: {
 	const guardFiles: Partial<GuardConfig>[] = [];
 	/** The same for `gate.loop`: one block per file that wrote one, lowest precedence first. */
 	const loopFiles: Partial<LoopConfig>[] = [];
+	/** The same for `gate.supervisor`: one block per file that wrote one. */
+	const supervisorFiles: PartialSupervisorConfig[] = [];
 	let degraded = false;
 	let globalConfig: PartialGateConfig = {};
 
@@ -88,6 +91,7 @@ function buildPolicy(o: {
 		locked.push(...parsed.deny.map(toRule(scope)));
 		if (parsed.config.guard) guardFiles.push(parsed.config.guard);
 		if (parsed.config.loop) loopFiles.push(parsed.config.loop);
+		if (parsed.config.supervisor) supervisorFiles.push(parsed.config.supervisor);
 		if (parsed.grants.project.length) {
 			if (scope === "global") {
 				invalidScopes.push("grants.project");
@@ -145,6 +149,7 @@ function buildPolicy(o: {
 			deny: denyEntries,
 			guard: mergeGuardConfigs(guardFiles),
 			loop: mergeLoopConfigs(loopFiles),
+			supervisor: mergeSupervisorConfigs(supervisorFiles),
 		},
 		defaultAction,
 		degraded,
