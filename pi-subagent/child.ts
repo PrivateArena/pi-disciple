@@ -166,7 +166,7 @@ export interface ChildRunInput {
 	 * limits). A separate budget from the role's `maxTurns` because it counts a different thing: a response is
 	 * one turn however many calls it issues, so this is the ceiling that catches a child repeating itself
 	 * eight ways per response. The fallback exists for callers that pass no limits at all (tests, a future
-	 * caller); the shipped value comes from config and is documented in `config.json`.
+	 * caller); the shipped value comes from config and is documented in `pi-subagent/config-seed.ts`.
 	 */
 	maxCalls?: number;
 	task: string;

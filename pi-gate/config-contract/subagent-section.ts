@@ -21,7 +21,7 @@ import { parseRoleSampling } from "./sampling-vocabulary.ts";
 /**
  * Values of `subagent.model` that mean "no pin, inherit the session model".
  *
- * They exist because the shipped config is strict JSON with no comment syntax: without a word for
+ * They exist because the seed document is strict JSON with no comment syntax: without a word for
  * "unset" the key could not be shown to a human at all, and a placeholder id would either pin every
  * child to a model or warn on every session start.
  */
@@ -267,7 +267,7 @@ export interface SubagentLimits {
 	/**
 	 * Pin the child's model: `provider/id` (pi's CLI form), `provider:id`, or a bare `id`.
 	 * Unset means the child inherits the model the session is on, and so does one of
-	 * {@link MODEL_INHERIT_WORDS} — which is how the shipped config shows the key without pinning it.
+	 * {@link MODEL_INHERIT_WORDS} — which is how the seed shows the key without pinning it.
 	 * Human-authored config only — the tool itself still takes no model parameter.
 	 */
 	model?: string;
@@ -417,7 +417,7 @@ const SUBAGENT_NUMBER_KEYS = ["maxTurns", "timeoutMinutes", "maxResultBytes", "m
 /** Keys whose value is capped rather than refused: a config that asks for more is scaled to what works. */
 const SUBAGENT_NUMBER_CEILINGS: Partial<Record<keyof SubagentLimits, number>> = { maxCalls: MAX_CALLS_CEILING, maxConcurrent: MAX_CONCURRENT_CEILING };
 
-const SUBAGENT_ROLE_WORDS: readonly SubagentRoleName[] = ["explore", "general-purpose", "review"];
+const SUBAGENT_ROLE_WORDS: readonly SubagentRoleName[] = ["explore", "general-purpose", "review", "plan", "verify"];
 
 /**
  * Parse one `subagent.roles` map. Never throws; a bad entry contributes an error and no rule, so a typo in

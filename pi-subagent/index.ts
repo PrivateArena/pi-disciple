@@ -30,6 +30,7 @@ import { buildReportPrompt } from "./report-prompt.ts";
 import { resolveChildRequest, resolveModelPin } from "./child-request.ts";
 import { buildConfigView, buildModelCatalog, COMMAND_ARGS, formatRunning, type SubagentCommandArg } from "./config-view.ts";
 import { buildDelegationSection, DELEGATION_SECTION } from "./delegation.ts";
+import { registerSubagentSeedProvider } from "./config-seed.ts";
 import { buildToolDeclaration, type ToolDeclaration } from "./tool-declaration.ts";
 import { claimGuard, releaseGuard, runningGuards } from "./run-guard.ts";
 import { admitChild, releaseShare, reservedTokens } from "./context-pool.ts";
@@ -204,6 +205,9 @@ function bootExecutionMode(): ExecutionMode {
 }
 
 export default function piSubagent(pi: ExtensionAPI) {
+	// Hand the gate's clean-install seed its `subagent` half (pi-gate/config-seed.ts): load happens before any
+	// `session_start`, so the provider is in place whenever a seed is ever generated.
+	registerSubagentSeedProvider();
 	// Published at load, before any run exists: a client decides whether to *draw* a stop control by asking
 	// whether this process can honour one, and mid-run is the one moment it cannot ask (see stop-api.ts).
 	publishStopApi();

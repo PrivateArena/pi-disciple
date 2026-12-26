@@ -8,9 +8,8 @@
  * tests, which start after the call is already valid. So it is asserted here against a stub `pi`.
  */
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { Compile } from "typebox/compile";
 import type { TSchema } from "typebox";
@@ -19,6 +18,8 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { buildToolDeclaration, DEFAULT_TOOL_PROMPT, expandToolTokens } from "../tool-declaration.ts";
 import { buildDelegationSection, DELEGATION_SECTION, delegationSectionWords, DELEGATION_WORD_BUDGET } from "../delegation.ts";
 import { MAX_LISTED_ROLES, ROLE_ORDER, applyRoleConfig } from "../roles.ts";
+import { subagentSeedSection } from "../config-seed.ts";
+import type { SubagentToolPrompt } from "../../pi-gate/schema.ts";
 import { loadSubagentLimits, DEFAULT_LIMITS } from "../config-file.ts";
 import { tempDir } from "../../test/temp-sandbox.ts";
 
@@ -209,10 +210,10 @@ describe("the declaration from subagent.tool", () => {
 		const decl = buildToolDeclaration({ roles: table, defaultRole: "explore" });
 		expect(decl.description).toContain("explore = Read-only survey of a code base or system");
 		expect(decl.description).toContain("review = Critique of existing code, plans or diffs");
-		expect(decl.promptGuidelines.join(" ")).toContain("explore, general-purpose, review");
+		expect(decl.promptGuidelines.join(" ")).toContain("explore, general-purpose, review, plan, verify");
 		expect(decl.promptGuidelines.join(" ")).toContain("an unnamed call gets explore");
 		// The parameter schema is fixed at load, so it must not name a default the per-run text can contradict.
-		expect(decl.roleParameterDescription).toContain("one of explore, general-purpose, review");
+		expect(decl.roleParameterDescription).toContain("one of explore, general-purpose, review, plan, verify");
 		expect(decl.roleParameterDescription).toContain("the configured default role");
 		expect(decl.roleParameterDescription).not.toContain("Read-only survey"); // meanings live in the description
 		expect(decl.roleParameterDescription).toContain("subagent.roles");
@@ -253,7 +254,7 @@ describe("the declaration from subagent.tool", () => {
 	it("takes the shipped text where the config wrote nothing, and its text where it wrote", () => {
 		const tokens = { roles: table, defaultRole: "review" };
 		const overridden = buildToolDeclaration(tokens, { description: "child session about {{roleNames}}", promptGuidelines: ["one bullet"] });
-		expect(overridden.description).toBe("child session about explore, general-purpose, review");
+		expect(overridden.description).toBe("child session about explore, general-purpose, review, plan, verify");
 		expect(overridden.promptGuidelines).toEqual(["one bullet"]);
 		// A partial block keeps the untouched fields shipped — `subagent.tool` rewords, it does not silence.
 		expect(overridden.promptSnippet).toBe(DEFAULT_TOOL_PROMPT.promptSnippet);
@@ -284,7 +285,7 @@ describe("the declaration from subagent.tool", () => {
 		for (const handler of handlers.get("before_agent_start") ?? []) await handler(event, ctx);
 		expect(event.systemPromptOptions.toolSnippets?.subagent).toBe("custom snippet");
 		expect(event.systemPromptOptions.toolGuidelines?.subagent).toEqual(["custom bullet"]);
-		expect(tool.prepareLoadout?.()).toEqual({ descriptions: { subagent: `Custom: explore, general-purpose, review on ${DEFAULT_LIMITS.defaultRole}` } });
+		expect(tool.prepareLoadout?.()).toEqual({ descriptions: { subagent: `Custom: explore, general-purpose, review, plan, verify on ${DEFAULT_LIMITS.defaultRole}` } });
 	});
 
 	it("lists a config-added role in the live channels of a running session", async () => {
@@ -309,7 +310,7 @@ describe("the declaration from subagent.tool", () => {
 		};
 		applyToolPromptDeclaration(options, buildToolDeclaration({ roles: table, defaultRole: "explore" }));
 		expect(options.toolSnippets?.subagent).toContain("isolated child session");
-		expect(options.toolGuidelines?.subagent?.length).toBe(3);
+		expect(options.toolGuidelines?.subagent?.length).toBe(4);
 		// The prompt options are shared with every other tool: writing ours may not erase theirs.
 		expect(options.toolSnippets?.read).toBe("read a file");
 		expect(options.toolGuidelines?.bash).toEqual(["a rule"]);
@@ -335,18 +336,17 @@ describe("the declaration from subagent.tool", () => {
 	});
 });
 
-describe("the file that ships beside the code", () => {
-	it("spells the tool text out, and says exactly what the code falls back on", () => {
-		// `config.json` now carries the declaration so it can be reworded there rather than in code — which is only
-		// honest while the file says what `tool-declaration.ts` would have said anyway. The same guard the shipped role
+describe("the seed's tool text", () => {
+	it("spells the declaration out, and says exactly what the code falls back on", () => {
+		// The seed carries the declaration so it can be reworded there rather than in code — which is only
+		// honest while it says what `tool-declaration.ts` would have said anyway. The same guard the seed's role
 		// table is held to in `pi-gate/__tests__/schema.test.ts`, on the other half of the section.
-		const raw = JSON.parse(readFileSync(fileURLToPath(new URL("../../config.json", import.meta.url)), "utf8"));
-		const written = raw.subagent.tool;
+		const written = subagentSeedSection().tool as SubagentToolPrompt;
 		expect(Object.keys(written).sort()).toEqual(["description", "promptGuidelines", "promptSnippet"]);
 		expect(written.description).toBe(DEFAULT_TOOL_PROMPT.description);
 		expect(written.promptSnippet).toBe(DEFAULT_TOOL_PROMPT.promptSnippet);
 		expect(written.promptGuidelines).toEqual(DEFAULT_TOOL_PROMPT.promptGuidelines);
-		// And every placeholder the file uses is one the renderer answers to.
+		// And every placeholder the seed uses is one the renderer answers to.
 		const decl = buildToolDeclaration({ roles: applyRoleConfig(undefined).roles, defaultRole: "general-purpose" }, written);
 		expect(decl.description).not.toMatch(/\{\{/);
 		expect(decl.promptGuidelines.join(" ")).not.toMatch(/\{\{/);

@@ -10,8 +10,6 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import {
 	CEILING_DIALOG_TIMEOUT_MS,
 	CEILING_REJECT_LABEL,
@@ -35,6 +33,7 @@ import { ROLES, type Role } from "../roles.ts";
 import { createSessionBudget } from "../budget/session-budget.ts";
 import { CEILING_OFFER_HOLD_MS, type CeilingAnswer, type CeilingAsk } from "../child.ts";
 import { EXTEND_TURNS_CEILING, MAX_EXTEND_OPTIONS, ROLE_TIMEOUT_CEILING_MINUTES } from "../config-file.ts";
+import { subagentSeedSection } from "../config-seed.ts";
 
 /** The ladder as `[turns, minutes]` pairs, which is how every expectation here reads it. */
 function rungs(steps: readonly ExtensionStep[]): [number, number][] {
@@ -182,18 +181,19 @@ describe("the ladder a config writes (subagent.extendOptions)", () => {
 		expect(ceilingLabels(crowded)[1]).toBe(extensionLabel(crowded[2]!));
 	});
 
-	it("ships its rungs, its bounds and its cap written out in the config file", () => {
-		// `config.json` spells the shipped ladder, the two ceilings and the cap inside `==extendOptions`, which is
-		// where a human reads them; a ladder, bound or cap changed in code without the file is the file lying about
-		// the dialog — and a lie about the ceiling is a human trusting the wrong number for more rope.
-		const raw = JSON.parse(readFileSync(fileURLToPath(new URL("../../config.json", import.meta.url)), "utf8"));
-		const note = String(raw.subagent["==extendOptions"]);
+	it("ships its rungs, its bounds and its cap written out in the seed", () => {
+		// The seed spells the shipped ladder, the two ceilings and the cap inside `==extendOptions`, which is
+		// where a human reads them; the prose interpolates the constants, so a ladder, bound or cap changed in
+		// code must follow the dialog into the sentence — and a lie about the ceiling is a human trusting the
+		// wrong number for more rope.
+		const seed = subagentSeedSection();
+		const note = String(seed["==extendOptions"]);
 		expect(note).toContain(EXTENSION_STEPS.map((step) => `${step.turns}/${step.minutes}`).join(", "));
 		expect(note).toContain(`turns 1..${EXTEND_TURNS_CEILING} and minutes 1..${ROLE_TIMEOUT_CEILING_MINUTES}`);
 		expect(note).toContain(`capped at ${MAX_EXTEND_OPTIONS} rungs`);
 		expect(note).toContain("REPLACES");
-		expect(String(raw.subagent["==disableExtendTurns"])).toContain("extendOptions replaces");
-		expect(String(raw.subagent["==sessionBudget"])).toContain("/subagentc budget");
+		expect(String(seed["==disableExtendTurns"])).toContain("extendOptions replaces");
+		expect(String(seed["==sessionBudget"])).toContain("/subagentc budget");
 	});
 });
 

@@ -20,7 +20,8 @@
  */
 
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readFileSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
+import { buildSeedText, seedFallbackText } from "./config-seed.ts";
 import { isFullyDenied, recomputeActive } from "./policy-resolution/fact-evaluation.ts";
 import type { Policy } from "./policy-resolution/call-decision.ts";
 import { loadPolicy, resolveConfigPaths, withSessionGrants } from "./policy-resolution/policy-loading.ts";
@@ -60,16 +61,11 @@ export default function piGate(pi: ExtensionAPI) {
 
 	const disabled = () => offForSession || pi.getFlag("no-gate") === true;
 
-	/** Seed the shipped config on a clean install (step 2), so the human has something to edit. */
-	const seedConfig = (file: string): string => {
-		let text: string;
-		try {
-			text = readFileSync(new URL("../config.json", import.meta.url), "utf8");
-		} catch {
-			text = JSON.stringify({ gate: { ...DEFAULT_GATE_CONFIG } }, null, 2);
-		}
-		const written = writeDefaultConfig(file, text);
-		return written.created ? file : (written.error ?? file);
+	/** Generate and seed the best-practice config on a clean install (step 2), so the human has something to edit. */
+	const seedConfig = (file: string): { file: string; checkerErrors: string[] } => {
+		const { text, errors } = buildSeedText();
+		const written = writeDefaultConfig(file, errors.length ? seedFallbackText() : text);
+		return { file: written.created ? file : (written.error ?? file), checkerErrors: errors };
 	};
 
 	const refresh = (ctx: ExtensionContext): Policy => {
@@ -314,9 +310,10 @@ export default function piGate(pi: ExtensionAPI) {
 		if (current.files.length === 0) {
 			const seeded = seedConfig(resolveConfigPaths(ctx.cwd, true).globalFile);
 			ctx.ui.notify(
-				`[gate] no config file — using built-in defaults (${Object.keys(DEFAULT_GATE_CONFIG.permission).length} surfaces, bash = ask); wrote ${seeded}. ` +
-					`Edit it and run /gatec reload.`,
-				"info",
+				`[gate] no config file — wrote the generated best-practice seed to ${seeded.file}. ` +
+					(seeded.checkerErrors.length ? `The generator check failed (${seeded.checkerErrors[0]}) — wrote the minimal gate-only file instead. ` : "") +
+					`Edit it and run /gatec reload; /gatec seed regenerates.`,
+				seeded.checkerErrors.length ? "warning" : "info",
 			);
 			footer(ctx);
 		}
@@ -407,7 +404,7 @@ export default function piGate(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("gatec", {
-		description: "Permission gate: status | grants | reload | allow [off|5min|session] | guard [off|notify|remind|disable <rule>|enable <rule>|reset|default] | supervisor [off|notify|remind|continue|disable <rule>|enable <rule>|reset|default] | loop [off|on|reset] | reset grants [project|global] | off | on",
+		description: "Permission gate: status | grants | reload | seed [force] | allow [off|5min|session] | guard [off|notify|remind|disable <rule>|enable <rule>|reset|default] | supervisor [off|notify|remind|continue|disable <rule>|enable <rule>|reset|default] | loop [off|on|reset] | reset grants [project|global] | off | on",
 		async handler(args: string, ctx: ExtensionContext) {
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			const sub = (parts[0] ?? "status").toLowerCase();
@@ -425,6 +422,28 @@ export default function piGate(pi: ExtensionAPI) {
 				footer(ctx);
 				report(ctx, current);
 				ctx.ui.notify(`[gate] reloaded ${current.files.length || "no"} config file(s), ${current.rules.length} rule(s)`, "info");
+				return;
+			}
+			if (sub === "seed") {
+				const force = (parts[1] ?? "").toLowerCase() === "force";
+				const file = resolveConfigPaths(ctx.cwd, true).globalFile;
+				if (force) {
+					try {
+						if (existsSync(file)) renameSync(file, `${file}.bak`);
+					} catch (error) {
+						ctx.ui.notify(`[gate] seed backup failed: ${(error as Error).message} — nothing written`, "error");
+						return;
+					}
+				}
+				const { text, errors } = buildSeedText();
+				const written = writeDefaultConfig(file, errors.length ? seedFallbackText() : text);
+				if (written.created) {
+					refresh(ctx);
+					footer(ctx);
+					ctx.ui.notify(`[gate] wrote ${file}${force ? ` (previous file kept as ${file}.bak)` : ""}${errors.length ? ` — checker: ${errors[0]}` : ""}. /gatec reload to apply.`, errors.length ? "warning" : "info");
+				} else {
+					ctx.ui.notify(`[gate] ${file} already exists — edit it, or run /gatec seed force to regenerate (current file kept as ${file}.bak)`, "info");
+				}
 				return;
 			}
 			if (sub === "allow") {

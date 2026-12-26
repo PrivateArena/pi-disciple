@@ -7,7 +7,7 @@
 /** Mirror of `schema.ts::MODEL_INHERIT_WORDS` — values of `subagent.model` that mean "no pin". */
 export const MODEL_INHERIT_WORDS: readonly string[] = ["inherit", "inherited", "session", "parent", "default"];
 
-/** `subagent.model`: an inherit word means "no pin" — that is what lets the shipped config show the key. */
+/** `subagent.model`: an inherit word means "no pin" — that is what lets the seed show the key. */
 export function readModelValue(value: unknown): { model?: string; error?: string } {
 	if (typeof value !== "string" || !value.trim())
 		return { error: `must be a non-empty string like "provider/id", or one of ${MODEL_INHERIT_WORDS.join(", ")}` };

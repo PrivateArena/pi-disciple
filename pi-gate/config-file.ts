@@ -71,8 +71,8 @@ export function configFileMtime(file: string): number {
 }
 
 /**
- * Seed a missing config file with the shipped default text (step 2: "missing file → defaults, and a
- * copy of the shipped config is created"). Never overwrites, and never throws.
+ * Seed a missing config file with the generated seed text (step 2: "missing file → defaults, and the
+ * generated seed is created (`pi-gate/config-seed.ts`)"). Never overwrites, and never throws.
  */
 export function writeDefaultConfig(file: string, text: string): { created: boolean; error?: string } {
 	try {

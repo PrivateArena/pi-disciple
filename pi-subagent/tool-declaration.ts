@@ -49,13 +49,15 @@ export const DEFAULT_TOOL_PROMPT: { description: string; promptSnippet: string; 
 		"its final report comes back: the searching, reading and bulky output it produced never enters your context. That is what it is for. " +
 		"Reach for it when an answer needs more than about three reads or greps, when a command's output is bulky and only its verdict matters, " +
 		"for a bounded change you can describe completely, and for a review of work you just did — not for a single read or edit you can do " +
-		"yourself. {{concurrency}} The child's tool calls go through this session's permission checks, so a " +
+		"yourself. For a medium or big change, sequence two children: subagent(role: plan) first, then subagent(role: general-purpose) whose task names the plan report's path. " +
+		"{{concurrency}} The child's tool calls go through this session's permission checks, so a " +
 		"denial reaches the child as an error. Roles: {{roles}}.",
 	promptSnippet: "Delegate open-ended search, surveys, bulky command output or a bounded sub-task to an isolated child session (saves context)",
 	promptGuidelines: [
 		"Prefer subagent(role, task) over reading many files inline: the child's report costs one message, its searches never enter your context",
 		"The child sees none of this conversation: name every path, symbol and command in the task text, and say what shape the report should take",
 		"role: {{roleNames}}; an unnamed call gets {{defaultRole}}",
+		"Before delegating a medium or big change, get a plan: subagent(role: plan); then hand the plan report's path to the executor so it follows instead of exploring",
 	],
 };
 

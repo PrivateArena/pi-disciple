@@ -7,14 +7,15 @@
  * the same clamp, the same error wording.
  */
 
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parseSubagentConfig, EXTEND_TURNS_CEILING as GATE_EXTEND_TURNS_CEILING, MAX_EXTEND_OPTIONS as GATE_MAX, ROLE_TIMEOUT_CEILING_MINUTES as GATE_RUNG_MINUTES_CEILING, ROLE_TURNS_CEILING as GATE_RUNG_TURNS_CEILING, SUBAGENT_TOOL_PROMPT_KEYS, SUBAGENT_TOOL_PROMPT_TOKENS } from "../../pi-gate/schema.ts";
 import { ROLES } from "../roles.ts";
 import { resolveExtensionSteps } from "../ceiling.ts";
 import { DEFAULT_LIMITS, loadSubagentLimits, EXTEND_TURNS_CEILING, MAX_EXTEND_OPTIONS, MODEL_INHERIT_WORDS, ROLE_ID_PATTERN, ROLE_TIMEOUT_CEILING_MINUTES, ROLE_TURNS_CEILING, TOOL_PROMPT_KEYS, TOOL_PROMPT_TOKENS } from "../config-file.ts";
+import { buildSeedText } from "../../pi-gate/config-seed.ts";
+import { registerSubagentSeedProvider } from "../config-seed.ts";
 import { tempDir } from "../../test/temp-sandbox.ts";
 
 const dirs: string[] = [];
@@ -330,19 +331,22 @@ describe("subagent.roles in the file", () => {
 		expect(merged.errors).toEqual([]);
 		expect(merged.effectiveRoles.auditor).toMatchObject({ allowTools: ["read"], maxTurns: 7 });
 		expect(merged.effectiveRoles.explore.maxTurns).toBe(9);
-		expect(Object.keys(merged.effectiveRoles)).toEqual(["explore", "general-purpose", "review", "auditor", "explorer"]);
+		expect(Object.keys(merged.effectiveRoles)).toEqual(["explore", "general-purpose", "review", "plan", "verify", "auditor", "explorer"]);
 	});
 
-	it("loads the shipped config.json from this repo, error-free and privilege-free", () => {
-		// The reader is what a real session uses, and the shipped file is now a full restatement of the three
-		// built-ins plus inert sampling suggestions: it must parse silently and must add no role, no tool, no retune.
-		const agentDir = tempDir("pi-sub-shipped-");
+	it("loads the generated seed, error-free and privilege-free", () => {
+		// The reader is what a real session uses, and the seed is a full restatement of the five built-ins plus
+		// inert sampling suggestions: it must parse silently and must add no role, no tool, no retune.
+		registerSubagentSeedProvider();
+		const { text, errors } = buildSeedText();
+		expect(errors).toEqual([]);
+		const agentDir = tempDir("pi-sub-seed-");
 		mkdirSync(join(agentDir, "extensions", "pi-disciple"), { recursive: true });
-		copyFileSync(fileURLToPath(new URL("../../config.json", import.meta.url)), join(agentDir, "extensions", "pi-disciple", "config.json"));
+		writeFileSync(join(agentDir, "extensions", "pi-disciple", "config.json"), text, "utf8");
 		const loaded = loadSubagentLimits(join(agentDir, "repo"), false, agentDir);
 		expect(loaded.errors).toEqual([]);
-		expect(Object.keys(loaded.effectiveRoles).sort()).toEqual(["explore", "general-purpose", "review"]);
-		for (const name of ["explore", "general-purpose", "review"] as const) {
+		expect(Object.keys(loaded.effectiveRoles).sort()).toEqual(["explore", "general-purpose", "plan", "review", "verify"]);
+		for (const name of ["explore", "general-purpose", "review", "plan", "verify"] as const) {
 			const role = loaded.effectiveRoles[name]!;
 			expect(role.allowTools, name).toEqual(ROLES[name].allowTools);
 			expect(role.description, name).toBe(ROLES[name].description);
@@ -351,7 +355,7 @@ describe("subagent.roles in the file", () => {
 			expect(role.samplingByThinkingLevel, name).toBeUndefined();
 			expect(role.thinkingLevel, name).toBeUndefined();
 		}
-		expect(loaded.limits.maxTurns).toBe(30);
+		expect(loaded.limits.maxTurns).toBe(DEFAULT_LIMITS.maxTurns);
 		expect(loaded.limits.defaultRole).toBe("explore");
 	});
 

@@ -24,9 +24,9 @@ export const DELEGATION_SECTION = "delegation";
  * file-handoff line joined it at 339 — 38 words, the price of never re-typing a brief. Inline, a long brief is
  * paid for at parent output prices on every retry, and a call the harness refuses for malformed JSON is paid for
  * twice more: `pi-ai` answers it with `Received arguments:` and the model's own text whole, and that text IS the
- * tool result. A path costs nothing to resend.
+ * tool result. A path costs nothing to resend. The promoted plan and verify role lines joined it at 367.
  */
-export const DELEGATION_WORD_BUDGET = 350;
+export const DELEGATION_WORD_BUDGET = 380;
 
 export interface DelegationPromptInput {
 	/** The role an unnamed call gets, from config, so the section never contradicts the tool. */

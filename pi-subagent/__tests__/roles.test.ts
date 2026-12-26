@@ -58,7 +58,7 @@ describe("roles", () => {
 		expect(ROLES.review.maxTurns).toBe(15);
 		expect(ROLES["general-purpose"].allowTools).toEqual(["*"]);
 		expect(ROLES["general-purpose"].maxTurns).toBe(40);
-		expect(ROLE_ORDER).toEqual(["explore", "general-purpose", "review"]);
+		expect(ROLE_ORDER).toEqual(["explore", "general-purpose", "review", "plan", "verify"]);
 	});
 
 	it("stays under the shipped call ceiling (FM-13)", () => {

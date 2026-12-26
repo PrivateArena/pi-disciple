@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GATE_CONFIG, DEFAULT_LOOP_CONFIG, DEFAULT_SUBAGENT_LIMITS, EXTEND_TURNS_CEILING, flattenPermission, MAX_CALLS_CEILING, mergeLoopConfigs, parseGateConfig, parseLoopConfig, parseSubagentConfig, PI_NESTED_CALL_RECORD_LIMIT, ROLE_TIMEOUT_CEILING_MINUTES, ROLE_TURNS_CEILING } from "../schema.ts";
 import { applyRoleConfig, ROLES } from "../../pi-subagent/roles.ts";
+import { buildSeedText } from "../config-seed.ts";
+import { registerSubagentSeedProvider } from "../../pi-subagent/config-seed.ts";
 
 describe("parseGateConfig", () => {
 	it("parses the shipped document", () => {
@@ -319,7 +319,7 @@ describe("subagent.model", () => {
 });
 
 /**
- * The shipped file documents the keys it does not set as `"==key": <example>` — inert to both parsers, and
+ * The seed documents the keys it does not set as `"==key": <example>` — inert to both parsers, and
  * the assertions below are about the live configuration, so the documentation keys come back out first.
  */
 function stripDocs<T>(value: T): T {
@@ -333,8 +333,12 @@ function stripDocs<T>(value: T): T {
 }
 
 describe("defaults", () => {
-	it("matches the shipped config.json, whose placeholders change nothing", () => {
-		const raw = JSON.parse(readFileSync(fileURLToPath(new URL("../../config.json", import.meta.url)), "utf8"));
+	it("matches the generated seed document, whose placeholders change nothing", () => {
+		// The seed is generated from the constants below, so this test no longer guards a hand-written file: it
+		// guards that the generator produces what the code says, error-free, and that its documentation keys stay inert.
+		registerSubagentSeedProvider();
+		expect(buildSeedText().errors).toEqual([]);
+		const raw = JSON.parse(buildSeedText().text);
 		const shipped = stripDocs(raw);
 		expect(shipped.gate.permission).toEqual(DEFAULT_GATE_CONFIG.permission);
 		expect(shipped.gate.enabled).toBe(DEFAULT_GATE_CONFIG.enabled);
@@ -344,34 +348,34 @@ describe("defaults", () => {
 		// The loop guard's block is its own defaults, and reading the file's block still yields them: a
 		// documentation key that re-typed a value, or a bare name that parsed into a dead pattern, would show here.
 		expect(shipped.gate.loop).toEqual(DEFAULT_LOOP_CONFIG);
-		expect(mergeLoopConfigs([parseLoopConfig(raw.gate.loop, "shipped config.json gate.loop", [])])).toEqual(DEFAULT_LOOP_CONFIG);
+		expect(mergeLoopConfigs([parseLoopConfig(raw.gate.loop, "seed gate.loop", [])])).toEqual(DEFAULT_LOOP_CONFIG);
 
-		// Reading the file as shipped must be silent and must yield exactly the rules of the stripped document:
+		// Reading the seed as shipped must be silent and must yield exactly the rules of the stripped document:
 		// a documentation key that produced an error (degraded config, floor on every call) or a live rule would
 		// turn the file's own comments into behaviour.
-		const rawGate = parseGateConfig(raw, "shipped config.json");
+		const rawGate = parseGateConfig(raw, "seed");
 		expect(rawGate.errors).toEqual([]);
 		expect(rawGate.entries.filter((entry) => !entry.surface.startsWith("=="))).toEqual(flattenPermission(DEFAULT_GATE_CONFIG.permission));
-		const rawLimits = parseSubagentConfig(raw.subagent, "shipped config.json");
+		const rawLimits = parseSubagentConfig(raw.subagent, "seed");
 		expect(rawLimits.errors).toEqual([]);
 
-		// Every configurable `subagent` key is spelled out, so the block is the defaults plus the shipped file's
-		// own stated choices — and nothing else. "model": "inherit" is an explicit no-pin, so it is not one.
-		// The two real choices: an unnamed delegation runs the read-only role, and the role budgets are written
-		// out under the ceiling so the arithmetic is visible instead of implicit.
-		const parsed = parseSubagentConfig(shipped.subagent, "shipped config.json");
+		// Every configurable `subagent` key is spelled out, so the block is the defaults plus the seed's own
+		// stated choices — and nothing else. "model": "inherit" is an explicit no-pin, so it is not one.
+		// The real choices: an unnamed delegation runs the read-only role, the role budgets are written out under
+		// the ceiling, and the reporting template ships the two house rules.
+		const parsed = parseSubagentConfig(shipped.subagent, "seed");
 		expect(rawLimits.limits).toEqual(parsed.limits);
 		expect(parsed.errors).toEqual([]);
-		expect(parsed.limits).toEqual({ ...DEFAULT_SUBAGENT_LIMITS, defaultRole: "explore", roles: shipped.subagent.roles, tool: shipped.subagent.tool });
+		expect(parsed.limits).toEqual({ ...DEFAULT_SUBAGENT_LIMITS, defaultRole: "explore", roles: shipped.subagent.roles, tool: shipped.subagent.tool, reportPromptTemplate: shipped.subagent.reportPromptTemplate });
 		// The tool declaration is spelled out so a human can reword it here instead of in code — and only the three
 		// strings pi renders from a registered tool may appear; `registration.test.ts` checks their text.
 		expect(Object.keys(shipped.subagent.tool).sort()).toEqual(["description", "promptGuidelines", "promptSnippet"]);
-		// The written role table re-states the three built-ins in full and adds nothing: no new role, no new tool,
-		// no rewritten prompt, no sampling bag. A shipped file that added privilege or retuned a request would fail
+		// The written role table re-states the five built-ins in full and adds nothing: no new role, no new tool,
+		// no rewritten prompt, no sampling bag. A seed that added privilege or retuned a request would fail
 		// here, not in a running session.
 		const effective = applyRoleConfig(parsed.limits.roles).roles;
-		expect(Object.keys(effective).sort()).toEqual(["explore", "general-purpose", "review"]);
-		for (const name of ["explore", "general-purpose", "review"] as const) {
+		expect(Object.keys(effective).sort()).toEqual(["explore", "general-purpose", "plan", "review", "verify"]);
+		for (const name of ["explore", "general-purpose", "review", "plan", "verify"] as const) {
 			expect(effective[name].allowTools, name).toEqual(ROLES[name].allowTools);
 			expect(effective[name].description, name).toBe(ROLES[name].description);
 			expect(effective[name].prompt, name).toBe(ROLES[name].prompt);
@@ -390,7 +394,7 @@ describe("defaults", () => {
 			expect(effective[name].sampling, name).toBeUndefined();
 			expect(effective[name].samplingByThinkingLevel, name).toBeUndefined();
 			expect(effective[name].thinkingLevel, name).toBeUndefined();
-			// Every sampling bag the file suggests for this role is a documentation key: a suggestion that reached a
+			// Every sampling bag the seed suggests for this role is a documentation key: a suggestion that reached a
 			// real key would change what children send, which is exactly what these strings let a human decide.
 			const docs = Object.keys(raw.subagent.roles[name]).filter((key) => key.startsWith("=="));
 			expect(docs.join(" "), name).toContain("sampling");

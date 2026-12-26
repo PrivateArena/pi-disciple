@@ -105,8 +105,8 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 		subagent: "allow",
 	},
 	/**
-	 * Empty by design (plan step C4): a deny class nobody is born with. The key is documented in
-	 * `config.json` (repo root) and is **config-only** — the dialog never writes it, and neither does
+	 * Empty by design (plan step C4): a deny class nobody is born with. The key is documented in the seed by
+	 * `pi-gate/config-seed.ts` (`==deny*`) and is **config-only** — the dialog never writes it, and neither does
 	 * `grants.ts` — because a rule that blocks past "allow everything" has to be human-authored.
 	 */
 	deny: [],

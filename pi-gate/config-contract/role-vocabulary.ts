@@ -12,7 +12,7 @@ import { type SamplingConfig } from "./sampling-vocabulary.ts";
  * makes this its `RoleName`, and a drift test in `roles.test.ts` pins the union to the roles that
  * actually exist. A *human* writes these in the config; the model never chooses them from config.
  */
-export type SubagentRoleName = "explore" | "general-purpose" | "review";
+export type SubagentRoleName = "explore" | "general-purpose" | "review" | "plan" | "verify";
 
 /**
  * A role id: one of the built-in names, or a name a human added under `subagent.roles`.

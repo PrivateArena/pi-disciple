@@ -1,7 +1,7 @@
 /**
  * The role table (plan step 10), and the config merge that makes it extensible.
  *
- * The three built-ins are hard-coded; `subagent.roles` in the config may then *edit* any field of them or
+ * The five built-ins are hard-coded; `subagent.roles` in the config may then *edit* any field of them or
  * add new roles. What stayed non-configurable is the thing the plan called a privilege-escalation
  * primitive: a *model*-chosen tool list. A model still only ever names a role — the tool takes no `tools`
  * parameter — and every name in the table is human-authored, then filtered by `FORBIDDEN_CHILD_TOOLS` and
@@ -86,9 +86,25 @@ export const ROLES: Record<RoleName, Role> = {
 		maxTurns: 15,
 		timeoutMinutes: 20,
 	},
+	plan: {
+		name: "plan",
+		description: "Read-only architecture planner: run it before any med-big execution task",
+		prompt: "Deliver an ordered plan another agent will execute WITHOUT re-exploring. Explore just enough to decide: files to touch, the exact change in each, the step order, risks, and how to verify. Cite file:line for claims about existing code. Name paths and commands absolutely. End with the complete plan as your final report.",
+		allowTools: READ_ONLY_TOOLS,
+		maxTurns: 40,
+		timeoutMinutes: 25,
+	},
+	verify: {
+		name: "verify",
+		description: "Run tests, builds or checks and report pass/fail with evidence",
+		prompt: "Never modify source files. Run the requested checks, then report the exact command, exit status and the relevant failing output. Do not guess at causes you did not observe.",
+		allowTools: READ_ONLY_TOOLS,
+		maxTurns: 30,
+		timeoutMinutes: 20,
+	},
 };
 
-export const ROLE_ORDER: readonly RoleName[] = ["explore", "general-purpose", "review"];
+export const ROLE_ORDER: readonly RoleName[] = ["explore", "general-purpose", "review", "plan", "verify"];
 
 /**
  * How many roles a piece of model-facing prose lists before it says "and N more": the bound `delegation.ts`
@@ -255,7 +271,7 @@ function samplingSanityWarnings(key: string, role: { sampling?: SamplingConfig; 
 }
 
 /**
- * The table one run actually uses: the three built-ins, edited by `subagent.roles`, plus new roles.
+ * The table one run actually uses: the five built-ins, edited by `subagent.roles`, plus new roles.
  *
  * Every field is optional, so an entry saying only `{ "maxTurns": 8 }` tightens that role and keeps its
  * tools, description and prompt. A *new* role must name its `tools`: an implicit `"*"` would make adding a
