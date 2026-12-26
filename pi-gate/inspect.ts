@@ -14,7 +14,7 @@
  */
 
 import { pathSpellings } from "./pattern/path-spellings.ts";
-import { commandName, normaliseCommand } from "./pattern/shell-commands.ts";
+import { argvText, commandName, headCarriesPattern, NON_LOCATING_COMMANDS, normaliseCommand } from "./pattern/shell-commands.ts";
 import { parseShellWords, type ShellWord, type WordRole } from "./pattern/shell-syntax.ts";
 import { peelEnvPrefix, segmentCommands } from "./pattern/shell-segmentation.ts";
 import { displaySnippet } from "./render/text.ts";
@@ -30,6 +30,12 @@ export interface Facts {
 	surfaces: Array<[surface: string, values: string[]]>;
 	/** Every spelling of every path the call touches. */
 	paths: string[];
+	/**
+	 * Per shell segment, the command's *shape*: argv words only, no comments, no heredoc prose, wrappers
+	 * peeled ( {@link argvText} ). The locked `gate.deny` rules on a shell surface match these instead of the
+	 * raw segment text, so prose can never trip a command-shape deny and hidden code can never dodge one.
+	 */
+	argvs: string[];
 	preview: string;
 }
 
@@ -39,6 +45,8 @@ export type Extractor = (
 ) => {
 	surfaces: Array<[surface: string, values: string[]]>;
 	paths: string[];
+	/** Command shapes for shell tools; absent for every other surface. */
+	argvs?: string[];
 	/** Verbatim call text for the dialog; defaults to the fact values joined with `&&`. */
 	preview?: string;
 };
@@ -137,23 +145,6 @@ function scanPathParams(input: Record<string, unknown>, cwd: string): string[] {
 	return out;
 }
 
-/**
- * Heads whose arguments are text the shell prints or a state it sets, never a file it opens.
- *
- * `echo /etc/shadow` touches no file, and the prose a model pipes into a report is full of words that only
- * look like paths. A redirect off the same command is still a location, and still reported.
- */
-export const NON_LOCATING_COMMANDS: readonly string[] = [
-	"echo",
-	"printf",
-	"pwd",
-	"true",
-	"false",
-	":",
-	"basename",
-	"dirname",
-];
-
 /** A spelling written from the root, from home, or relative to here. */
 const ANCHORED = /^(?:\/|\.\/|\.\.\/|~\/|\$HOME\/|\$\{HOME\}\/)/;
 
@@ -170,26 +161,6 @@ const PIPE_CONSUMERS: ReadonlySet<string> = new Set(["xargs", "parallel"]);
  * wrapper floor instead — `isWrappedSegment` treats a heredoc fed to an interpreter as `-c` by another name.
  */
 const SHELL_COMMAND_HEADS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh"]);
-
-/**
- * Heads whose FIRST non-flag argument is a program or a pattern rather than a file: the search family, and
- * the two edit-script heads. `grep -rn secret ~/.aws/credentials` reads the credentials file and searches for
- * the word `secret`; a fact for the pattern would be a fact for nothing, and `sed 's/a/b.env/' conf` would
- * answer a rule about `.env` files while touching a config.
- *
- * `awk -f` and `sed -f` name a script FILE, and `-e` may repeat, so a segment carrying either flag keeps every
- * positional as a location: the role rule bows out rather than guess.
- */
-export const PATTERN_ARG_COMMANDS: readonly string[] = ["grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk"];
-
-/** True when the head takes its first positional as text, and no `-e` / `-f` says otherwise. */
-function headCarriesPattern(head: string, args: readonly ShellWord[]): boolean {
-	if (!PATTERN_ARG_COMMANDS.includes(head)) return false;
-	// `-e PATTERN` and `-f SCRIPT` put the text in a flag argument, which leaves the first positional a file:
-	// `grep -e secret ~/.aws/credentials` really does read the credentials.
-	if (args.some((word) => /^-[a-z]*[ef]$/.test(word.text) || word.text.startsWith("--regexp") || word.text.startsWith("--file") || word.text.startsWith("--expression"))) return false;
-	return true;
-}
 
 /** How one segment is to be read. */
 interface FactOptions {
@@ -314,7 +285,7 @@ const shellExtractor = (surface: string): Extractor => (input, cwd) => {
 	const hosts = hostFacts(raw);
 	// The dialog shows the operators the human actually wrote (`|`, `;`, `||`), not a lossy `&&` join.
 	const preview = values.length ? normaliseCommand(command) : undefined;
-	return { surfaces: [[surface, values], ["network", hosts]], paths, preview };
+	return { surfaces: [[surface, values], ["network", hosts]], paths, argvs: values.map(argvText).filter(Boolean), preview };
 };
 
 const pathToolExtractor = (surface: string, fallbackPath?: string): Extractor => (input, cwd) => {
@@ -393,6 +364,7 @@ export function extract(
 	}
 	if (!surfaces.has(toolName)) surfaces.set(toolName, []);
 	const paths = [...new Set(extracted.paths)];
+	const argvs = extracted.argvs ?? [];
 	// The dialog must show the whole call, not one segment of it (§10 A2).
 	const whole = extracted.preview ?? surfaces.get(toolName)?.join(" && ") ?? `${toolName} ${JSON.stringify(input ?? {})}`;
 	const preview = displaySnippet(whole);
@@ -403,6 +375,7 @@ export function extract(
 		cwd,
 		surfaces: [...surfaces.entries()].filter(([, values]) => values.length > 0),
 		paths,
+		argvs,
 		preview,
 	};
 }
@@ -416,6 +389,10 @@ export function shellSegments(facts: Facts): string[] {
 export function isShellTool(toolName: string): boolean {
 	return SHELL_TOOLS.includes(toolName);
 }
+
+// The head lists moved next to {@link argvText}, which needs them too; they stay exported from here so every
+// existing importer (and the fact tests) reads them from the module that always owned the facts.
+export { NON_LOCATING_COMMANDS, PATTERN_ARG_COMMANDS } from "./pattern/shell-commands.ts";
 
 /** Env-prefix assignments stripped from a segment, so the dialog can show what was peeled. */
 export function segmentEnvPrefix(seg: string): string[] {

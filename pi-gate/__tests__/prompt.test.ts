@@ -8,7 +8,7 @@ function decision(overrides: Partial<Decision> = {}): Decision {
 		action: "ask",
 		checks: [],
 		floors: [],
-		facts: { toolName: "bash", preview: "sudo rm -rf /", callId: "c", cwd: "/repo", surfaces: [["bash", ["sudo rm -rf /"]]], paths: [] },
+		facts: { toolName: "bash", preview: "sudo rm -rf /", callId: "c", cwd: "/repo", surfaces: [["bash", ["sudo rm -rf /"]]], paths: [], argvs: [] },
 		grant: { surface: "bash", patterns: ["sudo rm *"], label: "sudo rm *" },
 		...overrides,
 	} as Decision;
@@ -84,7 +84,7 @@ describe("option labels", () => {
 
 	it("shows the whole call in the title — nothing is cut with a truncation marker", () => {
 		const long = `echo ${"y".repeat(900)} && cat pi-gate/prompt.ts`;
-		const title = dialogTitle(decision({ facts: { toolName: "bash", preview: long, callId: "c", cwd: "/repo", surfaces: [["bash", [long]]], paths: [] } }));
+		const title = dialogTitle(decision({ facts: { toolName: "bash", preview: long, callId: "c", cwd: "/repo", surfaces: [["bash", [long]]], paths: [], argvs: [] } }));
 		expect(title).toContain(long);
 		expect(title).not.toContain("[…truncated]");
 	});

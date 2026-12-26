@@ -39,6 +39,11 @@ export const ALLOW_ALL_WINDOW_MINUTES = Math.round(ALLOW_ALL_WINDOW_MS / 60_000)
  * filtering is by {@link patternMatches} semantics, so a `path` rule uses the path matcher, a `network`
  * rule the domain matcher, and a shell segment still matches a chained pattern segment by segment.
  *
+ * A shell-surface rule is probed against the command's **shape** ( {@link Facts.argvs} ), not its raw text:
+ * the words the shell passes on — comments, heredoc prose, and printed strings out; interpreter code strings
+ * and command substitutions in. A deny about what a call *does* must answer to what will *run*: a report
+ * that mentions `rm -rf /` is prose, and `sh -c 'rm -rf /'` is a deletion.
+ *
  * That cross-surface probe is the whole reason this list is not just more `gate.permission` rules: the
  * ladder answers one fact at a time, and "never this thing, however it is spelled" is one rule here.
  *
@@ -47,10 +52,16 @@ export const ALLOW_ALL_WINDOW_MINUTES = Math.round(ALLOW_ALL_WINDOW_MS / 60_000)
 export function matchLockedRule(facts: Facts, policy: Policy): { rule: Rule; value: string } | undefined {
 	if (policy.locked.length === 0) return undefined;
 	const shell = isShellTool(facts.toolName);
-	const shellValues = facts.surfaces.find(([surface]) => surface === facts.toolName)?.[1] ?? [];
+	// A shell segment answers a locked rule as its shape; a tool that reports no shapes keeps answering as
+	// its text, so a fact source without the argv field behaves exactly as before it existed.
+	const useShapes = shell && facts.argvs.length > 0;
 	const probes: Array<{ surface: string; value: string; segments?: readonly string[] }> = [];
 	for (const [surface, values] of facts.surfaces) {
-		const segments = shell && surface === facts.toolName ? shellValues : undefined;
+		if (useShapes && surface === facts.toolName) {
+			for (const shape of facts.argvs) probes.push({ surface, value: shape, segments: facts.argvs });
+			continue;
+		}
+		const segments = shell && surface === facts.toolName ? values : undefined;
 		for (const value of values) probes.push({ surface, value, ...(segments ? { segments } : {}) });
 	}
 	for (const spelling of facts.paths) probes.push({ surface: "path", value: spelling });
