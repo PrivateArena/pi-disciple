@@ -241,9 +241,68 @@ describe("result mapping", () => {
 			const file = readFileSync(result.details.reportFile!, "utf8");
 			expect(file).toContain("report: salvaged");
 			expect(file).toContain('warning: "the body below is the last message the child managed to send');
-			// A run that left no text at all leaves no file behind either.
-			expect(composeResult(child({ text: "  " }), "explore", 8_000, 1000, { childSessionFile: join(dir, "e.jsonl") }).details.reportFile).toBeUndefined();
-			expect(existsSync(join(dir, "e.report.md"))).toBe(false);
+			// A run that worked but left no text now leaves a note-only file naming the transcript as the only copy.
+			const stub = composeResult(child({ text: "  " }), "explore", 8_000, 1000, { childSessionFile: join(dir, "e.jsonl") });
+			expect(stub.details.reportFile).toBe(join(dir, "e.report.md"));
+			const stubFile = readFileSync(stub.details.reportFile!, "utf8");
+			expect(stubFile).toContain("exit: done");
+			expect(stubFile).toContain("turns: 4");
+			expect(stubFile).toContain("toolCalls: 7");
+			expect(stubFile).toContain('warning: "the body below is a harness note');
+			expect(stubFile).toContain(join(dir, "e.jsonl"));
+			expect((stub.content[0] as { text: string }).text).toContain(`report: ${join(dir, "e.report.md")}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("writes a note-only report for a run that worked but wrote no text", () => {
+		const dir = tempDir("pi-sub-notext-");
+		try {
+			const result = composeResult(child({ text: "", turns: 3, toolCalls: 2, lastTool: "bash", exit: "aborted", reportSource: "salvaged" }), "explore", 8_000, 1000, {
+				childSessionFile: join(dir, "n.jsonl"),
+			});
+			expect(result.details.reportFile).toBe(join(dir, "n.report.md"));
+			const file = readFileSync(result.details.reportFile!, "utf8");
+			expect(file).toContain("exit: aborted");
+			expect(file).toContain("turns: 3");
+			expect(file).toContain("toolCalls: 2");
+			expect(file).toContain('lastTool: "bash"');
+			expect(file).toContain('warning: "the body below is a harness note');
+			// The body names the transcript as the only copy, and `bytes:` is the size of that note.
+			expect(file).toContain(join(dir, "n.jsonl"));
+			const body = file.slice(file.indexOf("\n---\n\n") + "\n---\n\n".length);
+			expect(file).toContain(`bytes: ${Buffer.byteLength(body, "utf8")}`);
+			expect((result.content[0] as { text: string }).text).toContain(`report: ${join(dir, "n.report.md")}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("leaves no file for a run that did nothing at all", () => {
+		const dir = tempDir("pi-sub-didnothing-");
+		try {
+			const result = composeResult(child({ text: "", turns: 0, toolCalls: 0 }), "explore", 8_000, 1000, { childSessionFile: join(dir, "z.jsonl") });
+			expect(result.details.reportFile).toBeUndefined();
+			expect(existsSync(join(dir, "z.report.md"))).toBe(false);
+			expect((result.content[0] as { text: string }).text).not.toMatch(/report:/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("names the seam an aborted half-message ends at, in the file", () => {
+		const dir = tempDir("pi-sub-abortseam-");
+		try {
+			const result = composeResult(child({ exit: "aborted", reportSource: "salvaged", text: "Now the module—", reportTail: "Now the module—" }), "explore", 8_000, 1000, {
+				childSessionFile: join(dir, "a.jsonl"),
+			});
+			const file = readFileSync(result.details.reportFile!, "utf8");
+			expect(file).toContain("report: salvaged");
+			expect(file).toContain('cut: "Now the module—"');
+			expect(file).toContain("a human stopped this run in the middle of a message");
+			// The provider-cut warning is the wrong story here: a human stopped this one.
+			expect(file).not.toContain("work it described, not work it finished");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -291,6 +350,8 @@ describe("result mapping", () => {
 				child({ text: "Now I will write the tests.", exit: "timeout", reportSource: "salvaged" }),
 				child({ text: "Rescued.", reportSource: "rescued", reportReason: "malformed" }),
 				child({ text: "### 7", reportSource: "cut", reportReason: "cut", reportTail: "and the third one," }),
+				child({ text: "Now the module—", exit: "aborted", reportSource: "salvaged", reportTail: "Now the module—" }),
+				child({ text: "", exit: "aborted", reportSource: "salvaged" }),
 			];
 			for (const [index, run] of runs.entries()) {
 				const file = composeResult(run, "review", 8_000, 1000, { childSessionFile: join(dir, `m${index}.jsonl`), task: `"quoted" task: with a colon` });

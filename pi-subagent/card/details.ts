@@ -230,8 +230,9 @@ export interface SubagentDetails extends SubagentCardFields {
 	/**
 	 * Where the whole report was written, beside the child's transcript. Present on every run that produced text,
 	 * cut or not: the path is there to be handed to the *next* child, which is a different reason than the byte
-	 * budget. Absent only when there was no text, no transcript dir, or the write failed — and a failure is said
-	 * to the parent rather than left as a missing line.
+	 * budget. Absent only on a run that did nothing, when there is no transcript dir, or when the write failed —
+	 * and a failure is said to the parent rather than left as a missing line. A run that worked but wrote nothing
+	 * gets a note-only file: a harness paragraph naming the transcript as the only copy of what the run did.
 	 */
 	reportFile?: string;
 	/**

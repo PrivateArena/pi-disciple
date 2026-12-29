@@ -28,6 +28,14 @@ export interface ReportProvenance {
 	tail?: string;
 	/** When the run was answered. Absent means now, which is the run's end for every caller here. */
 	atMs?: number;
+	/** How many turns the run took. Header-only, and present only when the caller supplies them. */
+	turns?: number;
+	/** How many tool calls the run made. Header-only, and present only when the caller supplies them. */
+	toolCalls?: number;
+	/** The last tool the run called. Header-only, and present only when the caller supplies it. */
+	lastTool?: string;
+	/** The body is harness-authored, not the child's words. */
+	harnessBody?: boolean;
 }
 
 /** Enough of the task to identify the delegation; the child's own words are the artifact, not this. */
@@ -46,6 +54,18 @@ const SALVAGED_WARNING = "the body below is the last message the child managed t
  */
 const CUT_WARNING = "the child's provider ended this message in the middle of the report: everything after the `cut:` seam below was never written — continue from it, do not treat the text as complete";
 
+/**
+ * Said in the file when a human stopped the run mid-message. The exit already says the text is cut; this says
+ * who cut it and why the `cut:` seam below names an ending nobody chose.
+ */
+const ABORTED_WARNING = "a human stopped this run in the middle of a message: the text below ends where its output ended, not where the child chose to stop — the seam is the cut: line (do not read it as a finished answer)";
+
+/**
+ * Said in the file when the body is our own note, not the child's words: the run did work but never wrote a
+ * message, and the transcript named inside the note is the only record of what it did.
+ */
+const NO_TEXT_WARNING = "the body below is a harness note, not the child's words: this run did work but never wrote a message — the transcript path inside the note is the only record of what it did";
+
 /** One line, no quotes that would close the value early, no length a header should not carry. */
 function oneLine(text: string): string {
 	return text.replace(/[\r\n]+/g, " ").replace(/"/g, "'").trim().slice(0, TASK_CHARS);
@@ -62,15 +82,23 @@ function oneLine(text: string): string {
  */
 function reportHeader(provenance: ReportProvenance, bodyBytes: number): string {
 	const at = new Date(provenance.atMs ?? Date.now()).toISOString();
+	// A salvaged fragment whose run was aborted: the exit says the text is cut, the tail says where it ends, and
+	// the seam belongs to a human's stop, not the provider's. A stub has no tail, so this never fires on one.
+	const abortedSeam = provenance.source === "salvaged" && provenance.exit === "aborted" && !!provenance.tail;
 	return [
 		"---",
 		"kind: subagent-report",
 		`role: ${provenance.role}`,
 		`exit: ${provenance.exit}`,
 		provenance.source ? `report: ${provenance.source}` : "",
-		provenance.source === "salvaged" ? `warning: "${SALVAGED_WARNING}"` : "",
+		provenance.source === "salvaged" && !abortedSeam && !provenance.harnessBody ? `warning: "${SALVAGED_WARNING}"` : "",
+		abortedSeam ? `warning: "${ABORTED_WARNING}"` : "",
 		provenance.source === "cut" ? `warning: "${CUT_WARNING}"` : "",
-		provenance.source === "cut" && provenance.tail ? `cut: "${oneLine(provenance.tail)}"` : "",
+		(provenance.source === "cut" || abortedSeam) && provenance.tail ? `cut: "${oneLine(provenance.tail)}"` : "",
+		provenance.harnessBody ? `warning: "${NO_TEXT_WARNING}"` : "",
+		provenance.turns !== undefined ? `turns: ${provenance.turns}` : "",
+		provenance.toolCalls !== undefined ? `toolCalls: ${provenance.toolCalls}` : "",
+		provenance.lastTool ? `lastTool: "${oneLine(provenance.lastTool)}"` : "",
 		`at: ${at}`,
 		provenance.task?.trim() ? `task: "${oneLine(provenance.task)}"` : "",
 		`bytes: ${bodyBytes}`,
@@ -105,16 +133,23 @@ export function writeReport(transcriptFile: string | undefined, report: string, 
 	const file = reportFileFor(transcriptFile);
 	const body = `${report}\n`;
 	const header = reportHeader(provenance ?? { role: "unknown", exit: "unknown" }, Buffer.byteLength(body, "utf8"));
+	return spillAtomic(file, `${header}\n\n${body}`);
+}
+
+/**
+ * One file's worth of atomic write: a sibling `.tmp`, a rename, and a cleanup of the temp on failure.
+ * A failed write leaves a `.tmp` behind, and removing it is the one piece of this failure worth cleaning
+ * up — it is never renamed onto the real file, which is exactly how a half-written report would reach a
+ * reader. A failure to clean up is not worth a second error.
+ */
+function spillAtomic(file: string, content: string): ReportSpill {
 	const temp = `${file}.tmp`;
 	try {
-		writeFileSync(temp, `${header}\n\n${body}`, "utf8");
+		writeFileSync(temp, content, "utf8");
 		renameSync(temp, file);
 		return { file };
 	} catch (error) {
 		const reason = (error as Error).message;
-		// A failed write leaves a `.tmp` behind, and removing it is the one piece of this failure worth cleaning
-		// up — it is never renamed onto the real file, which is exactly how a half-written report would reach a
-		// reader. A failure to clean up is not worth a second error.
 		try {
 			rmSync(temp, { force: true });
 		} catch {
@@ -122,4 +157,19 @@ export function writeReport(transcriptFile: string | undefined, report: string, 
 		}
 		return { error: reason };
 	}
+}
+
+/**
+ * Write the note-only file for a run that did work but never wrote a message: the transcript would otherwise
+ * be the only record of it, and nothing in the parent's result points there — no text, no `report:` line.
+ * One harness paragraph names the transcript as the only copy; the header counts the work so a reader can
+ * see the run was not idle. The "did nothing" guard lives here, in one place: a run with neither turns nor
+ * tool calls has no work to point at, and gets no file.
+ */
+export function writeNoTextReport(transcriptFile: string | undefined, provenance: ReportProvenance): ReportSpill {
+	if (!transcriptFile || (!provenance.turns && !provenance.toolCalls)) return {};
+	const file = reportFileFor(transcriptFile);
+	const body = `(harness note, not the child's words: this run exited ${provenance.exit} after ${provenance.turns ?? 0} turns and ${provenance.toolCalls ?? 0} tool calls${provenance.lastTool ? ` (last: ${provenance.lastTool})` : ""} without writing any text. What it did exists only in its transcript: ${transcriptFile} — read that, not this file.)\n`;
+	const header = reportHeader({ ...provenance, harnessBody: true }, Buffer.byteLength(body, "utf8"));
+	return spillAtomic(file, `${header}\n\n${body}`);
 }

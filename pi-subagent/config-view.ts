@@ -333,7 +333,7 @@ function requestLine(role: Role, model: Model<Api> | undefined): string | undefi
 
 function runtimeSection(input: ConfigViewInput): string[] {
 	return [
-		`transcripts: ${childSessionDir(input.sessionDir)} · keeps the newest ${input.limits.keepTranscripts} per role dir`,
+		`transcripts: ${childSessionDir(input.sessionDir)} · keeps ${input.limits.keepTranscripts} per role dir — a transcript with no report beside it is the last to go`,
 		`nested calls: ${input.limits.maxCalls} per child, from subagent.maxCalls (further calls are rejected; pi keeps the parent's record of the first ${PI_NESTED_CALL_RECORD_LIMIT}) · forbidden in children: ${FORBIDDEN_CHILD_TOOLS.join(", ")}`,
 		input.limits.parallel
 			? `parallel: up to ${input.limits.maxConcurrent} children at once (subagent.parallel); at most one writable role, the rest read-only; a call past either rule is refused (context-pool.ts)`

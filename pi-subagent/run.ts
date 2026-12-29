@@ -18,7 +18,7 @@ import type { RoleId } from "./roles.ts";
 import { uiStatus } from "./card/ui-status.ts";
 import { cardFields, type SubagentDetails } from "./card/details.ts";
 import { reportHead } from "./report-budget.ts";
-import { writeReport } from "./transcript/report-spill.ts";
+import { writeNoTextReport, writeReport } from "./transcript/report-spill.ts";
 
 export { clip } from "./labels.ts";
 
@@ -95,6 +95,8 @@ export type { ProgressContext } from "./card/progress.ts";
  * re-typed into its `task` — parent output tokens, paid again per hand-off, for text the parent already has.
  * The head stays inline either way, because the parent still has to read the conclusion to decide anything: the
  * file is for the child that comes after, not a reason for the parent to go and fetch.
+ * A run that worked but wrote no text gets a note-only file instead: one harness paragraph naming the transcript
+ * as the only copy (`transcript/report-spill.ts::writeNoTextReport`), so the `report:` line still points somewhere.
  *
  * What that file holds is the whole report, byte for byte — the cap above trims the *parent's* copy and never the
  * artifact, because a child handed the path cannot tell a faithful report from a cut one, and will build on it. So
@@ -115,7 +117,9 @@ export function composeResult(
 	const note = reportNote(result.reportSource, body !== "", result.reportReason, result.reportTail);
 	const sessionFile = result.childSessionFile ?? extra.childSessionFile;
 	const childSessionId = result.childSessionId ?? extra.childSessionId;
-	const spill = writeReport(sessionFile, report, { role, exit: result.exit, source: result.reportSource, task: extra.task, tail: result.reportTail, atMs: Date.now() });
+	const spill = report.trim()
+		? writeReport(sessionFile, report, { role, exit: result.exit, source: result.reportSource, task: extra.task, tail: result.reportTail, atMs: Date.now() })
+		: writeNoTextReport(sessionFile, { role, exit: result.exit, source: result.reportSource, task: extra.task, turns: result.turns, toolCalls: result.toolCalls, lastTool: result.lastTool });
 	const spillFile = spill.file;
 	const status = result.exit === "done" ? "DONE" : `INCOMPLETE (${result.exit})`;
 	// A run a human ended is the one result whose explanation outranks its own header: the sentence comes from

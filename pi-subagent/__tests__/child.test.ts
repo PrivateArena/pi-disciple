@@ -658,6 +658,52 @@ describe("usage and transcripts", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("keeps a sole-copy transcript ahead of a redundant one (only copy rule)", async () => {
+		const dir = tempDir("pi-sub-prune-sole-");
+		try {
+			// Three runs, newest last: the two newest have their report beside them, the oldest wrote no text and is
+			// the only copy of its run. keep=2 must spend its deletion on a redundant transcript, not the sole copy.
+			for (const name of ["s0", "s1", "s2"]) {
+				const when = new Date(Date.parse("2026-01-01T00:00:00Z") + Number(name.slice(1)) * 60_000);
+				writeFileSync(join(dir, `${name}.jsonl`), "{}", "utf8");
+				utimesSync(join(dir, `${name}.jsonl`), when, when);
+			}
+			for (const name of ["s1", "s2"]) {
+				const when = new Date(Date.parse("2026-01-01T00:00:00Z") + Number(name.slice(1)) * 60_000);
+				const report = reportFileFor(join(dir, `${name}.jsonl`));
+				writeFileSync(report, "report", "utf8");
+				utimesSync(report, when, when);
+			}
+			const removed = await pruneTranscripts(dir, 2);
+			expect(removed).toBe(1);
+			// The report-ful middle one goes; the report-less oldest survives ahead of it.
+			expect(existsSync(join(dir, "s1.jsonl"))).toBe(false);
+			expect(existsSync(join(dir, "s0.jsonl"))).toBe(true);
+			expect(existsSync(join(dir, "s2.jsonl"))).toBe(true);
+			// The deleted sibling's report survives on the orphan shelf, which is what made its transcript redundant.
+			expect(existsSync(join(dir, "s1.report.md"))).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("sweeps sole copies oldest-first once every report-ful transcript is gone", async () => {
+		// Four transcripts, no reports anywhere — also the shape of a debug-log dir, where the rule must stay plain newest-`keep`.
+		const dir = tempDir("pi-sub-prune-noreport-");
+		try {
+			for (let i = 0; i < 4; i++) {
+				const when = new Date(Date.parse("2026-01-01T00:00:00Z") + i * 60_000);
+				writeFileSync(join(dir, `s${i}.jsonl`), "{}", "utf8");
+				utimesSync(join(dir, `s${i}.jsonl`), when, when);
+			}
+			const removed = await pruneTranscripts(dir, 1);
+			expect(removed).toBe(3);
+			expect(readdirSync(dir).sort()).toEqual(["s3.jsonl"]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("child resilience", () => {

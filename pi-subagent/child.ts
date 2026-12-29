@@ -26,6 +26,7 @@ import type { ReportPrompt } from "./report-prompt.ts";
 import { debugLogDir, logSlice, openTurnLog } from "./transcript/turn-log.ts";
 import { pickEarlier, type Exit } from "./run-exit.ts";
 import {
+	CUT_TAIL_CHARS,
 	cutTail,
 	joinContinuation,
 	type CutEvidence,
@@ -145,9 +146,12 @@ export interface ChildResult {
 	reportReason?: ReportReason;
 	/**
 	 * Where a report whose last line proves it was cut off actually stopped (`report-tail.ts`), quoted so the
-	 * parent can say "continue from here" instead of guessing at the seam.
+	 * parent can say "continue from here" instead of guessing at the seam. Also carries where an aborted
+	 * partial stopped: the exit says the text is cut, and this says where it ends.
 	 */
 	reportTail?: string;
+	/** The last tool the run called, so a note-only report can say what the run was doing when it ended. */
+	lastTool?: string;
 	/** Times the child was told that a tool call written as text runs nothing. */
 	reminders: number;
 	/** Where this run's harness log went, when `subagent.debugLog` is on. */
@@ -635,6 +639,11 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		if (shape === "report") {
 			reportTail = cut?.tail;
 			cutRule = cut?.rule;
+		} else if (finalExit === "aborted" && report.trim()) {
+			// The exit already says this text is cut; name where it ends so a reader can continue from the seam.
+			// No `cutTail` *rule* is claimed here (`report-tail.ts` reads only messages the protocol calls finished,
+			// and a heading at the end of an aborted turn says nothing), so `cutRule` stays unset and `run_end` logs no `reportCut`.
+			reportTail = report.trimEnd().slice(-CUT_TAIL_CHARS);
 		}
 	} finally {
 		unsubscribe();
@@ -681,6 +690,7 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		...(reportReason ? { reportReason } : {}),
 		...(reportTail ? { reportTail } : {}),
 		reminders,
+		...(lastTool ? { lastTool } : {}),
 		...(log.file ? { turnLogFile: log.file } : {}),
 		...(ceiling ? { ceiling } : {}),
 		// Built while the run was still streaming thoughts (`trail` is read after `dispose`, but it is plain data).
