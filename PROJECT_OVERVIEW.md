@@ -208,7 +208,9 @@ pi-subagent                direction
             `tool_execution_update`: an event-driven snapshot, plus a live sample no faster than
             LIVE_PROGRESS_TICK_MS (and the 2 s keep-alive heartbeat) — the only route any card has to a child
      child call written as text ──> call-text.ts ──> steer reminder (≤ 2), logged to <tmp>/pi-subagent/*.jsonl
-     ceiling-clock ── ctx.ui.select (parent UI) ── grant/extend ──> clock reset
+     ceiling-clock ── ctx.ui.select (parent UI) ── grant/extend ──> clock reset;
+            a grant whose answer lands after the child's report has (or is streaming) delivers no "continue" steer —
+            the steer wakes a finished child to re-verify and rewrite what it handed over (the log says `skipped`)
      session budget set ──> budget/session-budget.ts ──> a later run that spends its budget is granted that rung, once, on its own base (no dialog);
             its own ceiling then asks, with the same rung at the front of the ladder marked "remembered, this run only"
      no report (cut off, or markup) ──> final-report.ts ──> one tool-less turn ──> reportSource: rescued

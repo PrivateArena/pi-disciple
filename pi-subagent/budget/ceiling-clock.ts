@@ -87,7 +87,8 @@ export interface CeilingClockHost {
 	isExecutingTool(): boolean;
 	/** One of the child's two "conclude now" asks — capped and deduplicated by the run, never here. */
 	steerToConclude(why: string): void;
-	/** A steer the run does not count: what a granted extension says is the opposite ask. */
+	/** A steer the run does not count: what a granted extension says is the opposite ask. Delivery is the run's
+	 * to withhold — a child whose report has already landed gets no ask to continue it (`child.ts`). */
 	steer(text: string): void;
 	/** How the run ended, combined with whatever already happened (`pickEarlier`), never overwritten. */
 	recordExit(exit: Exit): void;

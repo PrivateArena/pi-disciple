@@ -105,6 +105,12 @@ function stubSession(spy: Spy, behaviour: "answer" | "hang" | "throw" = "answer"
 	return { session: session as unknown as AgentSession };
 }
 
+/** The last assistant message of a child still working: a real one carries a tool call, and only pure text
+ * ends pi's loop — the shape the extension-steer guard reads. */
+function wipMessages() {
+	return [{ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "ls" } }], stopReason: "toolUse" }];
+}
+
 function input(overrides: Partial<ChildRunInput> = {}): ChildRunInput {
 	const root = tempDir("pi-sub-child-");
 	const host: ShimHost = { parentCallId: "P", executeTool: async () => ({ result: { content: [], details: undefined }, isError: false }) as never };
@@ -1168,7 +1174,7 @@ describe("the ceiling offer (runChild.onCeiling)", () => {
 	const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 	it("asks at maxTurns, and a granted extension raises the limit instead of ending the run", async () => {
-		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const spy: Spy = { disposed: false, aborted: false, steers: [], messages: wipMessages() };
 		const asks: CeilingAsk[] = [];
 		const controller = new AbortController();
 		const run = runChild({
@@ -1206,11 +1212,40 @@ describe("the ceiling offer (runChild.onCeiling)", () => {
 		expect(result.ceiling).toEqual({ reason: "maxTurns", outcome: "granted", turns: 2, minutes: 1 });
 	});
 
+	it("does not steer a child whose report landed while the human was answering", async () => {
+		// The race a real session showed: the extension answer arrived the same instant as the child's final
+		// message, and "continue the task" bought nine turns of re-verification and a rewritten report. With the
+		// artifact already in hand the steer must not be delivered; the grant is still recorded.
+		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		let answer!: (a: CeilingAnswer) => void;
+		const run = runChild({
+			...input(),
+			role: { ...ROLES.explore, maxTurns: 1 },
+			hardSlackMs: 60_000,
+			onCeiling: () =>
+				new Promise<CeilingAnswer>((resolve) => {
+					answer = resolve;
+				}),
+			// The default stub transcript is a finished pure-text answer: the shape this guard stops on.
+			sessionFactory: async () => stubSession(spy, "hang"),
+		});
+		await tick(10);
+		spy.emit?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "the answer is in pi-gate/policy.ts" }], stopReason: "stop" } });
+		await tick(20);
+		answer({ outcome: "granted", grant: { turns: 900, minutes: 90 } });
+		await tick(20);
+		expect(spy.steers).toHaveLength(0);
+		spy.release?.();
+		const result = await run;
+		expect(result.exit).toBe("done");
+		expect(result.ceiling).toEqual({ reason: "maxTurns", outcome: "granted", turns: 900, minutes: 90 });
+	});
+
 	it("a standing session grant does not spend the run's question", async () => {
 		// The grant the human answered for an *earlier* run (`ceiling.ts`) is the one rope handed out with no dialog, so
 		// it must not be what ends this run's chance to ask for more: its base, then the standing rung, then one figure
 		// a human chose while looking at this run — and then the ceiling, with nobody asked a third time.
-		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const spy: Spy = { disposed: false, aborted: false, steers: [], messages: wipMessages() };
 		const asks: CeilingAsk[] = [];
 		const controller = new AbortController();
 		const run = runChild({
@@ -1270,7 +1305,7 @@ describe("the ceiling offer (runChild.onCeiling)", () => {
 	});
 
 	it("holds the hard ceiling for the answer, then restarts both budgets from it", async () => {
-		const spy: Spy = { disposed: false, aborted: false, steers: [] };
+		const spy: Spy = { disposed: false, aborted: false, steers: [], messages: wipMessages() };
 		let answer!: (a: CeilingAnswer) => void;
 		const asks: CeilingAsk[] = [];
 		const started = Date.now();

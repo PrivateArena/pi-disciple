@@ -512,6 +512,15 @@ export async function runChild(input: ChildRunInput): Promise<ChildResult> {
 		isExecutingTool,
 		steerToConclude: steerForEnd,
 		steer: (text) => {
+			// The human's answer races the artifact: a live session that just wrote its report has the report as
+			// its freshest message, or is streaming it. Delivering "continue the task" there wakes a finished child
+			// to re-verify and rewrite what it already handed over — a real session spent nine turns that way.
+			// A pure-text last message also means pi's loop is already ending, so the steer would only re-enter it.
+			// Whatever a cut report still owes, the run's own report guarantee asks properly (tools off, append-only).
+			if (isWritingReport() || reportShapeOf(session).shape === "report") {
+				log.line("steer", { why: "extension granted", skipped: "report already written" });
+				return;
+			}
 			log.line("steer", { why: "extension granted" });
 			void session.steer(text).catch(() => undefined);
 		},
