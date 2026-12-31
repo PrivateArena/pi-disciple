@@ -60,6 +60,7 @@ export const DEFAULT_LIMITS: SubagentLimits = {
 	maxConcurrent: 3,
 	poolTokens: 0,
 	minChildContextTokens: 16384,
+	bashTimeoutSeconds: 0,
 };
 
 /** Mirrors `MAX_CONCURRENT_CEILING` in `pi-gate/config-contract/subagent-section.ts`. */
@@ -162,6 +163,16 @@ export function loadSubagentLimits(cwd: string, trusted: boolean, agentDir: stri
 			} else {
 				loaded.limits = { ...loaded.limits, poolTokens: Math.floor(value) };
 				loaded.origins.poolTokens = file;
+			}
+		}
+		// `0` is a value, not an absence: it means "no bash timeout", so this key is not in KEYS.
+		if (section.bashTimeoutSeconds !== undefined) {
+			const value = section.bashTimeoutSeconds;
+			if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+				loaded.errors.push(`${file}: subagent.bashTimeoutSeconds must be a number >= 0, ignored`);
+			} else {
+				loaded.limits = { ...loaded.limits, bashTimeoutSeconds: Math.floor(value) };
+				loaded.origins.bashTimeoutSeconds = file;
 			}
 		}
 		const enabled = readBoolean(section, "enabled", `${file}: subagent.enabled`, loaded.errors);

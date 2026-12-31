@@ -386,6 +386,15 @@ export interface SubagentLimits {
 	 * had no room to read anything.
 	 */
 	minChildContextTokens: number;
+	/**
+	 * The default wall-clock timeout (`subagent.bashTimeoutSeconds`) applied to a child's `bash` call that
+	 * arrives without its own `timeout`: pi kills the whole process tree when it fires. It exists for the
+	 * deadlocked command — the child waiting days on a pipe nobody will close. 0 (the default) means no
+	 * timeout, exactly the old behaviour. A call's own timeout wins when smaller; a bigger one is capped here,
+	 * because a knob meant to catch deadlocks must not be loosened by the model that caused them.
+	 * Applied in `pi-subagent/shims.ts`.
+	 */
+	bashTimeoutSeconds: number;
 }
 
 export const DEFAULT_SUBAGENT_LIMITS: SubagentLimits = {
@@ -405,6 +414,7 @@ export const DEFAULT_SUBAGENT_LIMITS: SubagentLimits = {
 	maxConcurrent: 3,
 	poolTokens: 0,
 	minChildContextTokens: 16384,
+	bashTimeoutSeconds: 0,
 };
 
 export interface ParsedSubagentConfig {
@@ -541,6 +551,13 @@ export function parseSubagentConfig(raw: unknown, where = "config"): ParsedSubag
 		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
 			errors.push(`${where}: subagent.poolTokens must be a number >= 0, ignored`);
 		} else limits.poolTokens = Math.floor(value);
+	}
+	// `0` is a value, not an absence: it means "no bash timeout", so this key is not in SUBAGENT_NUMBER_KEYS.
+	if (raw.bashTimeoutSeconds !== undefined) {
+		const value = raw.bashTimeoutSeconds;
+		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+			errors.push(`${where}: subagent.bashTimeoutSeconds must be a number >= 0, ignored`);
+		} else limits.bashTimeoutSeconds = Math.floor(value);
 	}
 	const enabled = readBoolean(raw, "enabled", `${where}: subagent.enabled`, errors);
 	if (enabled !== undefined) limits.enabled = enabled;

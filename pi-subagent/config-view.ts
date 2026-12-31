@@ -200,6 +200,12 @@ function limitsSection(input: ConfigViewInput): string[] {
 				? `${limits.poolTokens} — the children's own context budget; concurrent children split what running children have not reserved, each also capped by its model's window, none below subagent.minChildContextTokens (${limits.minChildContextTokens}) under which the call is refused`
 				: "0 — no context budget: every child keeps the model's own contextWindow",
 		],
+		[
+			"bashTimeoutSeconds",
+			limits.bashTimeoutSeconds > 0
+				? `${limits.bashTimeoutSeconds} — a child's bash call with no explicit timeout is killed (whole process tree) after this; the call's own timeout wins when smaller, capped to this when bigger`
+				: "0 — no default bash timeout: a child's call runs until it finishes or is aborted (subagent.bashTimeoutSeconds)",
+		],
 		["maxResultBytes", `${limits.maxResultBytes} (${formatBytes(limits.maxResultBytes)}) — the report comes back whole up to this; beyond it the head is sent and the full report is written next to the transcript as <id>.report.md`],
 		[
 			"maxCalls",

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
 import type { AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
-import { buildShims, createQueue, FORBIDDEN_CHILD_TOOLS, isDeniedByLimit } from "../shims.ts";
+import { buildShims, createQueue, FORBIDDEN_CHILD_TOOLS, isDeniedByLimit, withBashTimeout, PI_BASH_MAX_TIMEOUT_SECONDS } from "../shims.ts";
+import { DEFAULT_LIMITS } from "../config-file.ts";
 import { ROLES, applyRoleConfig } from "../roles.ts";
 import type { ShimHost } from "../shims.ts";
 
@@ -111,6 +112,51 @@ describe("createQueue", () => {
 		const queue = createQueue();
 		await expect(queue(async () => { throw new Error("nope"); })).rejects.toThrow("nope");
 		await expect(queue(async () => "still working")).resolves.toBe("still working");
+	});
+});
+
+describe("withBashTimeout", () => {
+	const limits = { ...DEFAULT_LIMITS, bashTimeoutSeconds: 120 };
+
+	it("stamps the configured default onto a bash call that has none", () => {
+		expect(withBashTimeout("bash", { command: "sleep 999" }, limits)).toEqual({ command: "sleep 999", timeout: 120 });
+	});
+
+	it("keeps a smaller explicit timeout", () => {
+		expect(withBashTimeout("bash", { command: "x", timeout: 5 }, limits)).toEqual({ command: "x", timeout: 5 });
+	});
+
+	it("caps a bigger or unusable explicit timeout to the configured one", () => {
+		expect(withBashTimeout("bash", { command: "x", timeout: 86_400 }, limits)).toEqual({ command: "x", timeout: 120 });
+		expect(withBashTimeout("bash", { command: "x", timeout: 0 }, limits)).toEqual({ command: "x", timeout: 120 });
+		expect(withBashTimeout("bash", { command: "x", timeout: "2m" }, limits)).toEqual({ command: "x", timeout: 120 });
+	});
+
+	it("passes everything through when the knob is 0 (the old infinite behaviour) or unnamed", () => {
+		expect(withBashTimeout("bash", { command: "x" }, DEFAULT_LIMITS)).toEqual({ command: "x" });
+		expect(withBashTimeout("bash", { command: "x" }, undefined)).toEqual({ command: "x" });
+	});
+
+	it("touches no other tool and no non-object args, and never mutates the caller's object", () => {
+		expect(withBashTimeout("read", { timeout: 1 }, limits)).toEqual({ timeout: 1 });
+		const args = { command: "x" };
+		withBashTimeout("bash", args, limits);
+		expect(args).toEqual({ command: "x" });
+		expect(withBashTimeout("bash", null, limits)).toBeNull();
+	});
+
+	it("never stamps a timeout pi itself would reject", () => {
+		const huge = { ...DEFAULT_LIMITS, bashTimeoutSeconds: PI_BASH_MAX_TIMEOUT_SECONDS * 10 };
+		const stamped = withBashTimeout("bash", { command: "x" }, huge) as { timeout: number };
+		expect(stamped.timeout).toBe(PI_BASH_MAX_TIMEOUT_SECONDS);
+	});
+
+	it("a shim built with limits forwards the stamped args to the parent pipeline", async () => {
+		const executeTool = vi.fn(async () => outcome("ok"));
+		const host: ShimHost = { parentCallId: "P", executeTool };
+		const shim = buildShims(parentTools, ROLES.explore, host, limits).find((s) => s.name === "bash")!;
+		await shim.execute("child-id", { command: "python3 -c 'import time; time.sleep(1e9)'" }, undefined, undefined, {} as never);
+		expect(executeTool).toHaveBeenCalledWith("bash", { command: "python3 -c 'import time; time.sleep(1e9)'", timeout: 120 }, expect.objectContaining({}));
 	});
 });
 

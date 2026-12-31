@@ -144,6 +144,10 @@ const CASES: [label: string, config: Record<string, unknown>][] = [
 	["a negative pool", { poolTokens: -5 }],
 	["a pool that is not a number", { poolTokens: "big" }],
 	["a minimum window of zero", { minChildContextTokens: 0 }],
+	["a bash timeout of two minutes", { bashTimeoutSeconds: 120 }],
+	["a bash timeout of zero is a value", { bashTimeoutSeconds: 0 }],
+	["a negative bash timeout", { bashTimeoutSeconds: -5 }],
+	["a bash timeout that is not a number", { bashTimeoutSeconds: "2m" }],
 	["a non-boolean parallel switch", { parallel: "yes" }],
 ];
 
@@ -154,7 +158,7 @@ describe("the shipped duplication stays honest", () => {
 			const where = document(config);
 			const file = loadSubagentLimits(where.cwd, false, where.agentDir);
 			// Same accepted values, key for key.
-			for (const key of ["enabled", "delegationPrompt", "askToExtend", "requireFinalReport", "continueCutReport", "debugLog", "debugLogDir", "reportPromptTemplate", "maxTurns", "timeoutMinutes", "maxResultBytes", "keepTranscripts", "model", "roles", "defaultRole", "tool", "extendOptions", "disableExtendTurns"] as const) {
+			for (const key of ["enabled", "delegationPrompt", "askToExtend", "requireFinalReport", "continueCutReport", "debugLog", "debugLogDir", "reportPromptTemplate", "maxTurns", "timeoutMinutes", "maxResultBytes", "keepTranscripts", "model", "roles", "defaultRole", "tool", "extendOptions", "disableExtendTurns", "bashTimeoutSeconds"] as const) {
 				if (pure.limits[key] === undefined) continue;
 				expect(file.limits[key], key).toEqual(pure.limits[key]);
 			}

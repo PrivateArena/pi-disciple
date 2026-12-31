@@ -55,14 +55,14 @@ export function buildShims(
 	tools: readonly AgentTool[],
 	role: Role,
 	host: ShimHost,
-	_limits?: SubagentLimits,
+	limits?: SubagentLimits,
 ): ToolDefinition[] {
 	const queue = createQueue();
 	const shims: ToolDefinition[] = [];
 	for (const tool of tools) {
 		const name = tool.name;
 		if (isDeniedByLimit(name) || !isAllowedForRole(name, role)) continue;
-		shims.push(makeShim(tool, name, host, queue));
+		shims.push(makeShim(tool, name, host, queue, limits));
 	}
 	if (shims.length === 0) {
 		// FM-1: an empty shim set would leave the child with the real built-in tools.
@@ -73,7 +73,26 @@ export function buildShims(
 	return shims;
 }
 
-function makeShim(tool: AgentTool, name: string, host: ShimHost, queue: <T>(fn: () => Promise<T>) => Promise<T>): ToolDefinition {
+/** Mirrors `MAX_TIMEOUT_SECONDS` in pi's `core/tools/bash.js` (`MAX_TIMEOUT_MS / 1000`): past it pi rejects the call outright. */
+export const PI_BASH_MAX_TIMEOUT_SECONDS = 2_147_483;
+
+/**
+ * `subagent.bashTimeoutSeconds`: stamp the configured default `timeout` onto a child's bash call that has no
+ * usable one (0 = the key is off, every call passes through untouched). A smaller explicit timeout is kept;
+ * a bigger or unusable one becomes the cap, so a deadlock cannot bargain its way past the knob.
+ */
+export function withBashTimeout(name: string, args: unknown, limits?: SubagentLimits): unknown {
+	const cap = limits?.bashTimeoutSeconds ?? 0;
+	if (name !== "bash" || cap <= 0) return args;
+	if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+	const record = args as Record<string, unknown>;
+	const explicit = typeof record.timeout === "number" && Number.isFinite(record.timeout) && record.timeout > 0 ? record.timeout : undefined;
+	const timeout = Math.min(explicit ?? cap, cap, PI_BASH_MAX_TIMEOUT_SECONDS);
+	if (record.timeout === timeout) return args;
+	return { ...record, timeout };
+}
+
+function makeShim(tool: AgentTool, name: string, host: ShimHost, queue: <T>(fn: () => Promise<T>) => Promise<T>, limits?: SubagentLimits): ToolDefinition {
 	return {
 		name,
 		label: tool.label ?? name,
@@ -84,7 +103,7 @@ function makeShim(tool: AgentTool, name: string, host: ShimHost, queue: <T>(fn: 
 		execute: (_toolCallId, args, signal, onUpdate) =>
 			queue(async () => {
 				host.onNestedCall?.(name);
-				const outcome = await host.executeTool(name, args, { signal, onUpdate });
+				const outcome = await host.executeTool(name, withBashTimeout(name, args, limits), { signal, onUpdate });
 				const result: AgentToolResult<unknown> = outcome.result ?? { content: [{ type: "text", text: "" }], details: undefined };
 				// A blocked or failing nested call comes back as `isError`, never as a rejection (A2).
 				return outcome.isError ? { ...result, isError: true } : result;
